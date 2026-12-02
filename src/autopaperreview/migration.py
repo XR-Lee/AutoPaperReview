@@ -66,6 +66,8 @@ def migrate_legacy_issue(record: dict[str, Any]) -> ReviewIssue:
         "impact_zh",
         "required_action_en",
         "required_action_zh",
+        "completion_check_en",
+        "completion_check_zh",
         "detected_by",
         "sources",
         "evidence_ids",
@@ -90,6 +92,10 @@ def migrate_legacy_issue(record: dict[str, Any]) -> ReviewIssue:
         evidence=_localized(record, "evidence"),
         impact=_localized(record, "impact"),
         required_action=_localized(record, "required_action"),
+        completion_check=(
+            _localized(record, "completion_check")
+            if record.get("completion_check_en") or record.get("completion_check_zh") else None
+        ),
         confidence=float(record.get("confidence", 0.5)),
         route_ids=_string_list(record.get("detected_by")),
         source_ids=_string_list(record.get("sources")),

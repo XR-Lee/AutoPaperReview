@@ -798,7 +798,7 @@ id = "report"
 type = "report"
 depends_on = ["consensus"]
 [stages.params]
-min_issues = 1
+min_issues = 0
 require_ledger = true
 require_first_read_on_major = true
 require_quote_on_major = true
@@ -1007,7 +1007,7 @@ id = "report"
 type = "report"
 depends_on = ["consensus"]
 [stages.params]
-min_issues = 1
+min_issues = 0
 require_ledger = true
 require_integrity = true
 require_first_read_on_major = true

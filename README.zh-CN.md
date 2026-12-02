@@ -282,6 +282,8 @@ autopaperreview doctor          检查可选依赖和适配器
 
 ### 接入 agent 与 MCP
 
+修改稿件的 agent 可以从 `status` 或 MCP `report` 返回的 `outputs` 找到 `review.revision_feedback`。先核对 `manuscript_sha256`，再按 `tasks` 读取原文、证据、修改动作和验收条件。每条贡献分别标记为 `revision_requested`、`no_revision_requested` 或 `needs_review`。后两者分别表示当前审查明确无需改动、以及尚待评审。改稿后再次运行 APR，按新稿证据复核。实验设计与结果见[反馈评估](benchmarks/agent_feedback/README.md)。
+
 审稿人也可以由 Claude Code、Codex CLI 这类编码 agent 来当。APR 写出提示词包，agent 读完后写一份判定文件（drop），APR 先校验这份 drop，再接着跑报告。这种用法下 APR 不需要 API 密钥。稿件由 agent 背后的模型来读，所以稿件会去到那个模型运行的地方。APR 看不到这一步，`manuscript_left_machine` 仍为 false。
 
 先建一个 agent 项目。它的 `execute_review` 阶段用 `AgentJudgmentAdapter`，并设置 `fixture_path = "judgment.json"` 和 `verify_excerpts = true`。

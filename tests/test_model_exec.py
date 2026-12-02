@@ -74,6 +74,10 @@ def _contribution(excerpt: str = CONTRIBUTION) -> str:
                     "excerpt": excerpt,
                     "tests": "The held-out pair is the only test named for this counting rule.",
                     "comparator": "No matched-setting comparator is named for the counting rule.",
+                    "revision": {
+                        "action": "Restrict the counting claim to the observed specimen.",
+                        "completion_check": "The claim specifies that only one specimen was counted.",
+                    },
                     "missing": "A specimen-level holdout is missing for the counting rule.",
                     "severity": "major",
                     "confidence": 0.5,
@@ -131,7 +135,8 @@ def _zh_hans() -> str:
                     "title": "计数规则是列出的第一项贡献。",
                     "evidence": "留出配对是该计数规则唯一被点名的测试。",
                     "impact": "计数规则缺少标本级留出。",
-                    "required_action": "计数规则没有匹配设定的对照。",
+                    "required_action": "将计数主张限制在实测标本内。",
+                    "completion_check": "该主张说明仅对一个标本计数。",
                     "paper_said": "稿件把计数规则列为第一项贡献。",
                     "explanation": "计数规则缺少标本级留出，因此该贡献尚不完整。",
                 }
@@ -376,9 +381,10 @@ class ClosedLoopTests(unittest.TestCase):
         def reply(payload: dict[str, Any], attempt: int) -> bytes:
             del attempt
             item = dict(original)
-            if len(payload["messages"]) > 2:
-                self.assertIn("judgment=contributions-action\n", payload["messages"][0]["content"])
-                item["required_action"] = action
+            if "judgment=contributions-action\n" in payload["messages"][0]["content"]:
+                item.pop("revision")
+                if len(payload["messages"]) > 2:
+                    item["required_action"] = action
             return _chat(json.dumps({"items": [item]}))
 
         with ChatServer(reply) as server, tempfile_dir() as workspace:
@@ -386,7 +392,7 @@ class ClosedLoopTests(unittest.TestCase):
             baseline = run_pipeline(config)
             relative = Path("stages/review/package.json")
             original_package = json.loads((workspace / ".runs" / baseline.run_id / relative).read_text())
-            self.assertEqual(original_package["issues"][0]["required_action"]["primary"], original["comparator"])
+            self.assertEqual(original_package["issues"][0]["required_action"]["primary"], original["revision"]["action"])
             config.write_text(config.read_text().replace(
                 'judgments = ["contributions"]',
                 'judgments = ["contributions"]\ncontribution_actions = true',
@@ -395,8 +401,88 @@ class ClosedLoopTests(unittest.TestCase):
             self.assertNotEqual(baseline.stage("review").signature, candidate.stage("review").signature)
             package = json.loads((workspace / ".runs" / candidate.run_id / relative).read_text())
             self.assertEqual(package["issues"][0]["required_action"]["primary"], action)
+            self.assertIsNone(package["issues"][0].get("completion_check"))
             self.assertEqual(package["ledger_claims"][0]["metadata"]["comparator"], original["comparator"])
             self.assertEqual(len(server.bodies), 3)
+
+    def test_no_change_requires_distinct_numerically_faithful_evidence(self) -> None:
+        for first_quote in (CONTRIBUTION, ACCURACY.replace("95", "96")):
+            with self.subTest(first_quote=first_quote):
+                def reply(payload, attempt):
+                    content = json.loads(_contribution())
+                    content["items"][0].update(
+                        claim=CONTRIBUTION,
+                        revision=None,
+                        claim_excerpt=CONTRIBUTION,
+                        excerpt=first_quote if attempt == 1 else COHORT,
+                    )
+                    return _chat(json.dumps(content))
+
+                with ChatServer(reply) as server, tempfile_dir() as workspace:
+                    config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
+                    manifest = run_pipeline(config)
+                    self.assertEqual(server.counts["contributions"], 2)
+                    output = workspace / ".runs" / manifest.run_id / "stages/review/package.json"
+                    package = json.loads(output.read_text())
+                    self.assertFalse(package["issues"])
+                    self.assertEqual(package["evidence"][0]["excerpt"], COHORT)
+
+    def test_verbatim_claim_can_supply_the_no_change_claim_span(self) -> None:
+        def reply(payload, attempt):
+            content = json.loads(_contribution())
+            content["items"][0].update(claim=CONTRIBUTION, excerpt=ACCURACY, revision=None)
+            return _chat(json.dumps(content))
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
+            manifest = run_pipeline(config)
+            self.assertEqual(server.counts["contributions"], 1)
+            output = workspace / ".runs" / manifest.run_id / "stages/review/package.json"
+            package = json.loads(output.read_text())
+            self.assertEqual(package["ledger_claims"][0]["metadata"]["claim_excerpt"], CONTRIBUTION)
+            self.assertFalse(package["issues"])
+
+    def test_revision_feedback_preserves_supported_claim_and_requested_repair(self) -> None:
+        def reply(payload, attempt):
+            content = json.loads(_contribution())
+            checked = dict(
+                content["items"][0],
+                id="C10",
+                claim=CONTRIBUTION,
+                revision=None,
+                claim_excerpt=CONTRIBUTION,
+                excerpt=ACCURACY,
+            )
+            content["items"].append(checked)
+            return _chat(json.dumps(content))
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
+            with config.open("a") as stream:
+                stream.write(
+                    '\n[[stages]]\nid="consensus"\ntype="consensus"\ndepends_on=["review"]\n'
+                    '[[stages]]\nid="report"\ntype="report"\ndepends_on=["consensus"]\n'
+                    '[stages.params]\nrequire_contribution_coverage=true\nrequire_ledger=true\n'
+                )
+            manifest = run_pipeline(config)
+            release = workspace / ".runs" / manifest.run_id / "stages" / "report"
+            packet = json.loads((release / "revision_feedback.json").read_text())
+            self.assertEqual(packet["manuscript_sha256"], sha256_file(workspace / "manuscript.txt"))
+            self.assertEqual([t["issue_id"] for t in packet["tasks"]], ["I-C1"])
+            task = packet["tasks"][0]
+            self.assertIn("Restrict", task["required_action"])
+            self.assertIn("specimen", task["completion_check"])
+            self.assertEqual(task["quote"], CONTRIBUTION)
+            items = {c["contribution_id"]: c for c in packet["contributions"]}
+            self.assertEqual(items["C10"]["status"], "no_revision_requested")
+            self.assertEqual(items["C1"]["issue_ids"], ["I-C1"])
+            package = json.loads((release / "review_package.json").read_text())
+            self.assertEqual(package["claims"][0]["evidence_ids"], ["E-C10"])
+            self.assertIn("holdout is missing", package["ledger_claims"][0]["risk"]["primary"])
+            markdown = (release / "review_report.md").read_text()
+            self.assertIn("No revision requested", markdown)
+            self.assertIn(task["completion_check"], markdown)
+            self.assertTrue(any(a.role == "review.revision_feedback" for a in manifest.stage("report").outputs))
 
     def test_judgments_store_hashes_and_reuse_the_stage_signature(self) -> None:
         with ChatServer(_closed_loop_reply) as server, tempfile_dir() as workspace:
@@ -617,7 +703,10 @@ class ClosedLoopTests(unittest.TestCase):
         with ChatServer(reply) as server, tempfile_dir() as workspace:
             config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
             manifest = run_pipeline(config)
-            self.assertEqual(len(server.bodies), 1)
+            self.assertEqual(len(server.bodies), 2)
+            retry = json.loads(server.bodies[1].decode("utf-8"))["messages"][-1]["content"]
+            self.assertIn("Unresolved contribution anchors", retry)
+            self.assertIn("C1", retry)
             stage_dir = workspace / ".runs" / manifest.run_id / "stages" / "review"
             package = json.loads((stage_dir / "package.json").read_text(encoding="utf-8"))
             self.assertEqual(package["issues"], [])
@@ -3318,6 +3407,63 @@ class TimeoutDefaultTests(unittest.TestCase):
             ]
         )
         self.assertGreaterEqual(args.command_timeout, 7200)
+
+
+class ContributionGroundingTests(unittest.TestCase):
+    def test_no_change_rejects_a_rewrite_and_a_repeated_claim(self) -> None:
+        from pydantic import ValidationError
+
+        from autopaperreview.model_exec import ContributionJudgment
+
+        copied = MANUSCRIPT + " " + CONTRIBUTION
+        rejected = {
+            "rewrite": {
+                "claim": "The counting rule is the first listed contribution.",
+                "claim_excerpt": CONTRIBUTION,
+                "excerpt": ACCURACY,
+                "manuscript": MANUSCRIPT,
+            },
+            "claim_repeated": {
+                "claim": CONTRIBUTION,
+                "claim_excerpt": CONTRIBUTION,
+                "excerpt": CONTRIBUTION,
+                "manuscript": copied,
+            },
+        }
+        for name, case in rejected.items():
+            with self.subTest(name=name):
+                with self.assertRaises(ValidationError) as caught:
+                    ContributionJudgment.model_validate(
+                        {"items": [{**json.loads(_contribution())["items"][0], **{
+                            "revision": None,
+                            "claim": case["claim"],
+                            "claim_excerpt": case["claim_excerpt"],
+                            "excerpt": case["excerpt"],
+                        }}]},
+                        context={"manuscript": case["manuscript"]},
+                    )
+                message = str(caught.exception)
+                if name == "rewrite":
+                    self.assertIn("claim_excerpt", message)
+                else:
+                    self.assertIn("claim itself", message)
+
+    def test_unresolved_new_contribution_is_retried(self) -> None:
+        def reply(payload, attempt):
+            content = json.loads(_contribution())
+            content["items"][0]["id"] = "C9"
+            content["items"][0]["excerpt"] = "not in this manuscript" if attempt == 1 else CONTRIBUTION
+            return _chat(json.dumps(content))
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
+            manifest = run_pipeline(config)
+            self.assertEqual(server.counts["contributions"], 2)
+            package = json.loads(
+                (workspace / ".runs" / manifest.run_id / "stages/review/package.json").read_text()
+            )
+            self.assertEqual(package["issues"][0]["id"], "I-C9")
+
 
 class tempfile_dir:
     def __enter__(self) -> Path:
