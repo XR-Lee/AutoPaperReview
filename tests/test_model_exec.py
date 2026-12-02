@@ -703,7 +703,10 @@ class ClosedLoopTests(unittest.TestCase):
         with ChatServer(reply) as server, tempfile_dir() as workspace:
             config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
             manifest = run_pipeline(config)
-            self.assertEqual(len(server.bodies), 1)
+            self.assertEqual(len(server.bodies), 2)
+            retry = json.loads(server.bodies[1].decode("utf-8"))["messages"][-1]["content"]
+            self.assertIn("Unresolved contribution anchors", retry)
+            self.assertIn("C1", retry)
             stage_dir = workspace / ".runs" / manifest.run_id / "stages" / "review"
             package = json.loads((stage_dir / "package.json").read_text(encoding="utf-8"))
             self.assertEqual(package["issues"], [])
