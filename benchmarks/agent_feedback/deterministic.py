@@ -38,6 +38,14 @@ CASES = [
 ]
 
 
+def comparison_failed(rows) -> bool:
+    """True when a case's issues or its literal quotes do not match the fixture."""
+    return any(
+        row["expected"] != row["actual"] or row["literal_quotes"] != len(row["actual"])
+        for row in rows
+    )
+
+
 def main():
     rows = []
     with TemporaryDirectory() as tmp:
@@ -58,6 +66,8 @@ def main():
                 }
             )
     print(json.dumps(rows, indent=2))
+    if comparison_failed(rows):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -44,6 +44,8 @@ def main():
             )
         except (OSError, ValueError, RuntimeError, LookupError) as exc:
             row["error"] = str(exc)
+            row["counts_in_denominator"] = True
+            row["incomplete"] = True
         results.append(row)
         write_json(args.output / "trials.json", results)
         print(row["case"], version, row.get("statuses"), row.get("error", ""), flush=True)

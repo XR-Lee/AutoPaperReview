@@ -223,6 +223,12 @@ _NO_INTERVAL = re.compile(
     r"|confidence intervals? (?:was|were) not (?:reported|provided|given))\b",
     re.I,
 )
+_REAL_PARTITION = re.compile(
+    r"disjoint (?:partitions?|groups?|splits?)|group-disjoint"
+    r"|(?:specimen|sample|subject|patient|sequence)-level (?:split|holdout|partition)"
+    r"|whole (?:specimens?|samples?|subjects?|patients?|sequences?) (?:assigned|held out|separated|isolated)",
+    re.I,
+)
 
 
 class DeterministicManuscriptAdapter:
@@ -286,7 +292,12 @@ class DeterministicManuscriptAdapter:
             (
                 p
                 for p in passages
-                if _SPLIT.search(p) and _SHARED_UNIT.search(p) and not _NON_OBSERVED.search(p)
+                if (
+                    _SPLIT.search(p)
+                    and _SHARED_UNIT.search(p)
+                    and not _NON_OBSERVED.search(p)
+                    and not _REAL_PARTITION.search(p)
+                )
             ),
             None,
         )
@@ -437,6 +448,10 @@ def unresolved_drop_excerpts(
         if locate_excerpt(excerpt, manuscript=source_text, manuscript_sha=manuscript_sha, snapshots=snapshots)
         is None
     ]
+    from .revision_feedback import no_change_audit
+
+    _supported, problems = no_change_audit(package, manuscript=source_text)
+    unresolved.extend(problems)
     return len(quoted), unresolved
 
 

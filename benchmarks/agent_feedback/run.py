@@ -116,6 +116,15 @@ def edit(manuscript, feedback, options, url, model):
     return options[choice]
 
 
+def record_failure(row: dict, *, choice: bool) -> None:
+    """Keep an evaluation error in the scored denominator instead of dropping the trial."""
+    row["counts_in_denominator"] = True
+    if choice:
+        row["correct"] = False
+    else:
+        row["grade"] = "unevaluated"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8000/v1")
@@ -187,6 +196,7 @@ def main():
                 )
         except (OSError, ValueError, RuntimeError, LookupError) as exc:
             row["error"] = str(exc)
+            record_failure(row, choice=bool(options))
         rows.append(row)
         write_json(args.output / "trials.json", rows)
         print(

@@ -215,41 +215,55 @@ class ContributionJudgment(ContributionBatch):
             if item.revision is not None:
                 continue
             claim_quote = item.claim_excerpt
-            if not claim_quote and manuscript and item.claim.strip() and item.claim in manuscript:
-                claim_quote = item.claim
             claim_span = (
                 _resolve_span(claim_quote, manuscript, allow_fuzzy=False)
                 if manuscript and claim_quote
                 else None
             )
+            if not claim_quote and manuscript and item.claim.strip():
+                located = _resolve_span(item.claim, manuscript, allow_fuzzy=False)
+                if located is not None:
+                    claim_quote = item.claim
+                    claim_span = located
             support_span = (
                 _resolve_span(item.excerpt, manuscript, allow_fuzzy=False)
                 if manuscript and item.excerpt.strip()
                 else None
             )
-            distinct = bool(
-                claim_span
-                and support_span
-                and (support_span[1] <= claim_span[0] or claim_span[1] <= support_span[0])
-            )
-            if not item.claim_excerpt and distinct:
-                item.claim_excerpt = claim_quote
-            if not item.claim_excerpt or not item.claim_excerpt.strip() or not item.excerpt.strip():
+            if not claim_quote or not claim_quote.strip() or not item.excerpt.strip():
                 raise ValueError(
                     f"{item.id}: a no-change judgment needs the claim_excerpt and a separate supporting excerpt"
                 )
+            if passage_key(item.claim) != passage_key(claim_quote):
+                raise ValueError(
+                    f"{item.id}: the claim text must be a claim_excerpt located in this manuscript"
+                )
+            if passage_key(item.excerpt) == passage_key(claim_quote):
+                raise ValueError(f"{item.id}: the evidence excerpt is the claim itself")
             if manuscript is None:
+                item.claim_excerpt = claim_quote
                 continue
             if not claim_span or not support_span:
                 raise ValueError(
                     f"{item.id}: copy both the claim and its supporting observation from the manuscript"
                 )
-            if not distinct:
+            canonical_claim = manuscript[claim_span[0] : claim_span[1]]
+            canonical_support = manuscript[support_span[0] : support_span[1]]
+            if passage_key(canonical_claim) != passage_key(item.claim):
+                raise ValueError(
+                    f"{item.id}: the claim text must be a claim_excerpt located in this manuscript"
+                )
+            if passage_key(canonical_support) == passage_key(canonical_claim):
+                raise ValueError(f"{item.id}: the evidence excerpt is the claim itself")
+            if not (support_span[1] <= claim_span[0] or claim_span[1] <= support_span[0]):
                 raise ValueError(
                     f"{item.id}: the claim overlaps its own supporting excerpt. Quote the underlying "
                     "observation separately and check that it entails every part of the claim. "
                     "Request a correction if the observation contradicts it."
                 )
+            item.claim = canonical_claim
+            item.claim_excerpt = canonical_claim
+            item.excerpt = canonical_support
         return self
 
 
@@ -741,6 +755,8 @@ _SCHEMA_HINTS = {
         "Audit at least one contribution. Set revision to null when the supplied evidence supports the "
         "claim at its stated scope. For revision=null, also provide claim_excerpt, the exact phrase asserting "
         "the conclusion, and in excerpt a separate observation, derivation or result that supports it. "
+        "The claim field must be that claim_excerpt copied from this manuscript, not a paraphrase. "
+        "The supporting excerpt must not repeat the claim sentence. "
         "Do the arithmetic and check every metric and qualifier against that observation. If the two "
         "disagree, request a revision. A repetition of the conclusion is insufficient. "
         "Request a revision only for a specific discrepancy or evidence gap material to this claim. "
@@ -1125,6 +1141,12 @@ def _normalize_with_origins(text: str) -> tuple[str, list[int]]:
         chars.append(char)
         origins.append(origin)
     return "".join(chars), origins
+
+
+def passage_key(text: str) -> str:
+    """Case-folded normalized passage, so a whitespace or case copy is the same sentence."""
+    normalized, _origins = _normalize_with_origins(text)
+    return normalized.casefold()
 
 
 def _fuzzy_normalized_span(
@@ -2591,7 +2613,7 @@ def judgment_prompt_fingerprint(
         ]
     )
     if contribution_feedback:
-        blob += "\ncontribution-grounding-v2\n" + _system_prompt("contributions")
+        blob += "\ncontribution-grounding-v3\n" + _system_prompt("contributions")
     return digest_excerpt(blob)
 
 
@@ -3547,6 +3569,94 @@ def _apply_zh_hans(
     return translated_issues, translated_claims, translated_scores
 
 
+def _contribution_retry_message(missing: list[tuple[str, str]]) -> str:
+    lines = [
+        "Unresolved contribution anchors. Return one JSON object with every contribution.",
+        "Each excerpt must be copied from the manuscript. For revision=null, claim must be the "
+        "claim_excerpt copied from this manuscript, and excerpt must be a different passage.",
+    ]
+    lines.extend(f"- {name}: {reason}" for name, reason in missing)
+    return "\n".join(lines)
+
+
+def _materialize_contributions(
+    payload: ContributionJudgment | ContributionActionJudgment,
+    request: ReviewRequest,
+    snapshots: list[Any],
+    route_id: str | None,
+) -> tuple[list[LedgerClaim], list[ReviewIssue], list[EvidenceRecord], list[tuple[str, str]]]:
+    claims: list[LedgerClaim] = []
+    issues: list[ReviewIssue] = []
+    evidence: list[EvidenceRecord] = []
+    missing: list[tuple[str, str]] = []
+    for item in payload.items:
+        if isinstance(item, ContributionWithAction):
+            action = item.required_action
+            completion_check = None
+            claim_excerpt = None
+        else:
+            action = item.revision.action if item.revision else None
+            completion_check = item.revision.completion_check if item.revision else None
+            claim_excerpt = item.claim_excerpt
+        anchor = locate_excerpt(
+            item.excerpt,
+            manuscript=request.source_text,
+            manuscript_sha=request.manuscript.sha256,
+            snapshots=snapshots if action else [],
+        )
+        if anchor is None:
+            missing.append((item.id, "excerpt does not occur in the manuscript or a retrieved snapshot"))
+            continue
+        evidence_id = f"E-{item.id}"
+        quote = anchor.excerpt or item.excerpt
+        evidence.append(_evidence(evidence_id, quote, anchor, request.manuscript))
+        claim = LedgerClaim(
+            id=item.id,
+            claim=_localized(item.claim),
+            in_paper_evidence_ids=[evidence_id],
+            risk=_localized(item.missing) if action else None,
+            anchor=anchor,
+            metadata={
+                "kind": "listed_contribution",
+                "judgment": "contributions",
+                "tests": item.tests,
+                "comparator": item.comparator,
+                "audit": "model",
+                "revision_requested": action is not None,
+                **({"claim_excerpt": claim_excerpt} if claim_excerpt else {}),
+            },
+        )
+        claims.append(claim)
+        if action is None:
+            continue
+        issue = ReviewIssue(
+            id=f"I-{item.id}",
+            severity=item.severity,
+            category="contribution_audit",
+            title=_localized(item.claim),
+            location=f"Contribution {item.id}",
+            evidence=_localized(item.tests),
+            impact=_localized(item.missing),
+            required_action=_localized(action),
+            completion_check=_localized(completion_check) if completion_check else None,
+            confidence=item.confidence,
+            route_ids=_route_ids(route_id, request.routes),
+            source_ids=["S1"],
+            evidence_ids=[evidence_id],
+            anchor=anchor,
+            tags=[item.id],
+            first_read=_first_read(
+                item.claim,
+                item.missing,
+                quote,
+                blocking=item.severity in {Severity.critical, Severity.major},
+            ),
+            metadata={"judgment": "contributions", "contribution_id": item.id},
+        )
+        issues.append(issue)
+    return claims, issues, evidence, missing
+
+
 def _run_judgments(
     session: ModelSession,
     request: ReviewRequest,
@@ -3570,82 +3680,34 @@ def _run_judgments(
         route_id, packet = packet_for("contributions")
         if settings["contribution_actions"]:
             payload = session.complete("contributions-action", packet, ContributionActionJudgment)
+            judgment_name = "contributions-action"
+            schema = ContributionActionJudgment
+            context = None
         else:
             payload = session.complete(
                 "contributions", packet, ContributionJudgment, context={"manuscript": request.source_text}
             )
-        assert isinstance(payload, (ContributionJudgment, ContributionActionJudgment))
-        for item in payload.items:
-            if isinstance(item, ContributionWithAction):
-                action = item.required_action
-                completion_check = None
-                claim_excerpt = None
-            else:
-                action = item.revision.action if item.revision else None
-                completion_check = item.revision.completion_check if item.revision else None
-                claim_excerpt = item.claim_excerpt
-            anchor = locate_excerpt(
-                item.excerpt,
-                manuscript=request.source_text,
-                manuscript_sha=request.manuscript.sha256,
-                snapshots=snapshots if action else [],
+            judgment_name = "contributions"
+            schema = ContributionJudgment
+            context = {"manuscript": request.source_text}
+        found_claims, found_issues, found_evidence, missing = _materialize_contributions(
+            payload, request, snapshots, route_id
+        )
+        if missing:
+            payload = session.continue_with_error(
+                judgment_name, _contribution_retry_message(missing), schema, context=context
             )
-            if anchor is None:
-                session.reject(
-                    "contributions",
-                    item.id,
-                    "excerpt does not occur in the manuscript or a retrieved snapshot",
-                    category="contribution_excerpt",
-                )
-                continue
-            evidence_id = f"E-{item.id}"
-            quote = anchor.excerpt or item.excerpt
-            evidence.append(_evidence(evidence_id, quote, anchor, request.manuscript))
-            claim = LedgerClaim(
-                id=item.id,
-                claim=_localized(item.claim),
-                in_paper_evidence_ids=[evidence_id],
-                risk=_localized(item.missing) if action else None,
-                anchor=anchor,
-                metadata={
-                    "kind": "listed_contribution",
-                    "judgment": "contributions",
-                    "tests": item.tests,
-                    "comparator": item.comparator,
-                    "audit": "model",
-                    "revision_requested": action is not None,
-                    **({"claim_excerpt": claim_excerpt} if claim_excerpt else {}),
-                },
+            found_claims, found_issues, found_evidence, missing = _materialize_contributions(
+                payload, request, snapshots, route_id
             )
-            claims.append(claim)
+            for item_id, reason in missing:
+                session.reject(judgment_name, item_id, reason, category="contribution_excerpt")
+        claims.extend(found_claims)
+        issues.extend(found_issues)
+        evidence.extend(found_evidence)
+        for claim in found_claims:
             known_claims[claim.id] = claim
-            if action is None:
-                continue
-            issue = ReviewIssue(
-                id=f"I-{item.id}",
-                severity=item.severity,
-                category="contribution_audit",
-                title=_localized(item.claim),
-                location=f"Contribution {item.id}",
-                evidence=_localized(item.tests),
-                impact=_localized(item.missing),
-                required_action=_localized(action),
-                completion_check=_localized(completion_check) if completion_check else None,
-                confidence=item.confidence,
-                route_ids=_route_ids(route_id, request.routes),
-                source_ids=["S1"],
-                evidence_ids=[evidence_id],
-                anchor=anchor,
-                tags=[item.id],
-                first_read=_first_read(
-                    item.claim,
-                    item.missing,
-                    quote,
-                    blocking=item.severity in {Severity.critical, Severity.major},
-                ),
-                metadata={"judgment": "contributions", "contribution_id": item.id},
-            )
-            issues.append(issue)
+        for issue in found_issues:
             known_issues[issue.id] = issue
 
     if "ledger" in judgments:

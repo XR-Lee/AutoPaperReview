@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A no-change contribution judgment counts only when the claim text is a `claim_excerpt` of this manuscript and the supporting excerpt is a different passage. A self-reported anchor, a repeated claim sentence, or evidence that names another contribution does not count. The coverage gate and the author task both ignore rejected and superseded issues.
+- The deterministic screen downgrades I001 from critical to moderate and I002 from major to moderate, no longer emits `I-open`, and new projects set `min_issues` to 0. An upgraded project that still has the historical default (`min_issues = 1` with ledger and first-read checks, and no tighter budget) can export a zero-hit screen that records an abstention. Any extra budget, including `min_claims`, still rejects zero issues.
+- `benchmarks/agent_feedback/deterministic.py` exits non-zero when expected issues or literal quotes do not match, and CI runs it. `score_archive.py` replays the archived choice rows: n=12, 8 ties, 3 improved, 1 worse, exact McNemar p=0.625, Wald interval on the paired difference contains 0. Those rows are a pilot, not a result of the current validator, and the free-text and re-review grades have one grader.
 - For the next minor release, review issues gain an optional `completion_check`. Reports emit `revision_feedback.json` with manuscript-bound revision tasks and coverage of listed contributions. The default model contribution audit can request a specific edit or record a supported no-change judgment. The experimental `contribution_actions` mode keeps its existing response format.
 - Consensus and report caches refresh to include revision decisions and the new output. The deterministic manuscript screen, fixture imports and default model contribution prompt refresh their review-stage signatures when the corresponding inputs are used.
 

@@ -10,6 +10,7 @@
     "recheck.py": "f7de6bf50ed7993ea26defa8ab7802d5d0e239fc85f2f99cfd963e91f3cf4196",
     "deterministic.py": "6285519ca359f23246338c6b89f5bfbff5aee0981ca9efb5e99bfdb5fb56ea91"
   },
+  "reproducibility": "Archived trial rows. benchmarks/agent_feedback/score_archive.py recomputes the paired choice summary from these rows. Model responses are not stored, so the rows cannot be regenerated from the current scripts. The sha256 values identify the scripts that wrote the archive and stay unchanged when those scripts are edited later.",
   "deterministic": {
     "before": [
       {

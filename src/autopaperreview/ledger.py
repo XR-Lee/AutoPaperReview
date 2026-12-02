@@ -14,6 +14,7 @@ from .models import (
     LedgerClaim,
     LocalizedText,
     QueryPerspective,
+    ReviewDecision,
     ReviewPackage,
 )
 
@@ -48,9 +49,18 @@ def _contribution_markers(claim: LedgerClaim) -> list[str]:
     return [str(claim.id).lower(), f"contribution {index}", f"contribution ({index})"]
 
 
+def open_covering_contribution_issues(package: ReviewPackage, claim: LedgerClaim) -> list:
+    """Covering issues the author task and the coverage gate both still treat as open."""
+    closed = {ReviewDecision.rejected, ReviewDecision.superseded}
+    return [issue for issue in covering_contribution_issues(package, claim) if issue.decision not in closed]
+
+
 def covering_contribution_issues(package: ReviewPackage, claim: LedgerClaim) -> list:
     markers = _contribution_markers(claim)
-    pattern = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(m) for m in markers) + r")(?!\w)")
+    # ASCII boundaries keep C1 out of C10 and still match an id beside Chinese text.
+    pattern = re.compile(
+        r"(?<![0-9A-Za-z_])(?:" + "|".join(re.escape(marker) for marker in markers) + r")(?![0-9A-Za-z_])"
+    )
     hits = []
     for issue in package.issues:
         explicit = issue.metadata.get("contribution_id")

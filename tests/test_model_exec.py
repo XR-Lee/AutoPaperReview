@@ -411,7 +411,10 @@ class ClosedLoopTests(unittest.TestCase):
                 def reply(payload, attempt):
                     content = json.loads(_contribution())
                     content["items"][0].update(
-                        revision=None, claim_excerpt=CONTRIBUTION, excerpt=first_quote if attempt == 1 else COHORT
+                        claim=CONTRIBUTION,
+                        revision=None,
+                        claim_excerpt=CONTRIBUTION,
+                        excerpt=first_quote if attempt == 1 else COHORT,
                     )
                     return _chat(json.dumps(content))
 
@@ -442,7 +445,14 @@ class ClosedLoopTests(unittest.TestCase):
     def test_revision_feedback_preserves_supported_claim_and_requested_repair(self) -> None:
         def reply(payload, attempt):
             content = json.loads(_contribution())
-            checked = dict(content["items"][0], id="C10", revision=None, claim_excerpt=CONTRIBUTION, excerpt=ACCURACY)
+            checked = dict(
+                content["items"][0],
+                id="C10",
+                claim=CONTRIBUTION,
+                revision=None,
+                claim_excerpt=CONTRIBUTION,
+                excerpt=ACCURACY,
+            )
             content["items"].append(checked)
             return _chat(json.dumps(content))
 
@@ -3394,6 +3404,63 @@ class TimeoutDefaultTests(unittest.TestCase):
             ]
         )
         self.assertGreaterEqual(args.command_timeout, 7200)
+
+
+class ContributionGroundingTests(unittest.TestCase):
+    def test_no_change_rejects_a_rewrite_and_a_repeated_claim(self) -> None:
+        from pydantic import ValidationError
+
+        from autopaperreview.model_exec import ContributionJudgment
+
+        copied = MANUSCRIPT + " " + CONTRIBUTION
+        rejected = {
+            "rewrite": {
+                "claim": "The counting rule is the first listed contribution.",
+                "claim_excerpt": CONTRIBUTION,
+                "excerpt": ACCURACY,
+                "manuscript": MANUSCRIPT,
+            },
+            "claim_repeated": {
+                "claim": CONTRIBUTION,
+                "claim_excerpt": CONTRIBUTION,
+                "excerpt": CONTRIBUTION,
+                "manuscript": copied,
+            },
+        }
+        for name, case in rejected.items():
+            with self.subTest(name=name):
+                with self.assertRaises(ValidationError) as caught:
+                    ContributionJudgment.model_validate(
+                        {"items": [{**json.loads(_contribution())["items"][0], **{
+                            "revision": None,
+                            "claim": case["claim"],
+                            "claim_excerpt": case["claim_excerpt"],
+                            "excerpt": case["excerpt"],
+                        }}]},
+                        context={"manuscript": case["manuscript"]},
+                    )
+                message = str(caught.exception)
+                if name == "rewrite":
+                    self.assertIn("claim_excerpt", message)
+                else:
+                    self.assertIn("claim itself", message)
+
+    def test_unresolved_new_contribution_is_retried(self) -> None:
+        def reply(payload, attempt):
+            content = json.loads(_contribution())
+            content["items"][0]["id"] = "C9"
+            content["items"][0]["excerpt"] = "not in this manuscript" if attempt == 1 else CONTRIBUTION
+            return _chat(json.dumps(content))
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
+            manifest = run_pipeline(config)
+            self.assertEqual(server.counts["contributions"], 2)
+            package = json.loads(
+                (workspace / ".runs" / manifest.run_id / "stages/review/package.json").read_text()
+            )
+            self.assertEqual(package["issues"][0]["id"], "I-C9")
+
 
 class tempfile_dir:
     def __enter__(self) -> Path:

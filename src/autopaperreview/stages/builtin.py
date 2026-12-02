@@ -68,7 +68,11 @@ from ..models import (
 )
 from ..novelty import assess_novelty
 from ..readability import resolve_first_read_contract
-from ..revision_feedback import revision_feedback
+from ..revision_feedback import (
+    evidence_ids_for_contribution,
+    no_change_claim_is_grounded,
+    revision_feedback,
+)
 from ..reporting import render_markdown, write_package_json
 from .base import StageContext, StageHandler, StageOutcome
 
@@ -650,6 +654,12 @@ def _prefer_ledger_claim(left, right):
     """Keep an M7-filled C_i audit over the pending ledger placeholder."""
     if left == right:
         return left
+    left_grounded = no_change_claim_is_grounded(left)
+    right_grounded = no_change_claim_is_grounded(right)
+    if left_grounded is False and right_grounded is not False:
+        return right
+    if right_grounded is False and left_grounded is not False:
+        return left
     left_checked = (left.metadata or {}).get("audit") == "checked"
     right_checked = (right.metadata or {}).get("audit") == "checked"
     if right_checked and not left_checked:
@@ -703,7 +713,7 @@ def _evidence_of_kept_claim(
 
 class ConsensusStage(StageHandler):
     type_name = "consensus"
-    version = "3.2"
+    version = "3.3"
     params_model = ConsensusParams
 
     def _packages(self, context: StageContext) -> list[ReviewPackage]:
@@ -894,11 +904,16 @@ class ConsensusStage(StageHandler):
             raise ValueError("conflicting related_work judgments")
         if related_payloads:
             metadata["related_work"] = related_payloads[0]
+        known_contribution_ids = set(ledger_by_id)
         for claim_id, evidence_ids in listed_evidence.items():
             claim = ledger_by_id[claim_id]
             if claim.metadata.get("kind") == "listed_contribution":
                 claim = claim.model_copy(update={
-                    "in_paper_evidence_ids": list(dict.fromkeys([*claim.in_paper_evidence_ids, *evidence_ids]))
+                    "in_paper_evidence_ids": evidence_ids_for_contribution(
+                        claim_id,
+                        [*claim.in_paper_evidence_ids, *evidence_ids],
+                        known_contribution_ids,
+                    )
                 })
                 ledger_by_id[claim_id] = claim
         output = ReviewPackage(
@@ -1098,7 +1113,7 @@ class ReportParams(ParamsModel):
 
 class ReportStage(StageHandler):
     type_name = "report"
-    version = "14"
+    version = "15"
     params_model = ReportParams
 
     def signature_material(self, context: StageContext) -> dict[str, Any]:
@@ -1133,10 +1148,15 @@ class ReportStage(StageHandler):
             default_language=context.loaded_config.config.project.default_language,
         )
         package = self._package(context).model_copy(deep=True)
+        try:
+            manuscript = context.source_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            manuscript = None
         gate_errors = export_gate_errors(
             package,
             gate,
             route_kinds=[route.kind for route in context.loaded_config.config.routes],
+            manuscript=manuscript,
         )
         if gate_errors:
             raise ValueError("export gate failed:\n- " + "\n- ".join(gate_errors))
@@ -1155,7 +1175,7 @@ class ReportStage(StageHandler):
         summary_path = context.stage_dir / "summary.json"
         write_package_json(package, package_path)
         feedback_path = context.stage_dir / "revision_feedback.json"
-        _write_json(feedback_path, revision_feedback(package))
+        _write_json(feedback_path, revision_feedback(package, manuscript=manuscript))
         markdown = render_markdown(package, languages=languages, fill_missing=False)
         if len(languages) > 1:
             require_bilingual_markdown(markdown)
@@ -1585,7 +1605,7 @@ class ExecuteReviewStage(StageHandler):
             "routes": _route_fingerprint(context),
         }
         if params.adapter == "autopaperreview.adapters:DeterministicManuscriptAdapter":
-            material["deterministic_screen_version"] = 2
+            material["deterministic_screen_version"] = 3
         if params.fixture_path:
             fixture = context.loaded_config.resolve(params.fixture_path)
             # An agent drop may not exist yet; the stage then waits for it.

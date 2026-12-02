@@ -6,29 +6,149 @@ from .readability import issue_blocking, issue_intent, issue_quote
 from .reporting import sort_issues
 
 
-def supported_contributions(package: ReviewPackage) -> set[str]:
-    """Explicit no-change judgments must cite evidence anchored to this manuscript."""
-    anchored = {
-        record.id
-        for record in package.evidence
-        if record.anchor
-        and record.anchor.kind == AnchorKind.text_offset
-        and record.anchor.excerpt
-        and record.anchor.artifact_sha256 == package.manuscript.sha256
-    }
+def passage_key(text: str) -> str:
+    from .model_exec import passage_key as normalized
+
+    return normalized(text)
+
+
+def names_other_contribution(evidence_id: str, claim_id: str, known_ids: set[str]) -> bool:
+    """True when an evidence id names a different known contribution."""
+    body = evidence_id
+    while body.startswith("model-"):
+        body = body[len("model-") :]
+    if not body.startswith("E-"):
+        return False
+    named = body[2:]
+    return named != claim_id and named in known_ids
+
+
+def evidence_ids_for_contribution(
+    claim_id: str, evidence_ids: list[str], known_ids: set[str]
+) -> list[str]:
+    kept: list[str] = []
+    for evidence_id in evidence_ids:
+        if names_other_contribution(evidence_id, claim_id, known_ids):
+            continue
+        if evidence_id not in kept:
+            kept.append(evidence_id)
+    return kept
+
+
+def no_change_claim_is_grounded(claim) -> bool | None:
+    """Whether a no-change ledger claim quotes this manuscript.
+
+    None means the claim is not a no-change judgment. False means it claims no
+    revision without a claim_excerpt that is the claim text itself.
+    """
+    if (claim.metadata or {}).get("revision_requested") is not False:
+        return None
+    excerpt = (claim.metadata or {}).get("claim_excerpt")
+    if not isinstance(excerpt, str) or not excerpt.strip():
+        return False
+    return passage_key(excerpt) == passage_key(claim.claim.primary)
+
+
+def _located(excerpt: str, manuscript: str) -> bool:
+    from .model_exec import _resolve_span
+
+    return _resolve_span(excerpt, manuscript, allow_fuzzy=False) is not None
+
+
+def _anchor_matches(package: ReviewPackage, record) -> bool:
+    anchor = record.anchor
+    excerpt = (record.excerpt or "").strip()
+    return bool(
+        excerpt
+        and anchor
+        and anchor.kind == AnchorKind.text_offset
+        and anchor.excerpt
+        and passage_key(anchor.excerpt) == passage_key(excerpt)
+        and anchor.artifact_sha256 == package.manuscript.sha256
+    )
+
+
+def no_change_audit(
+    package: ReviewPackage, *, manuscript: str | None = None
+) -> tuple[set[str], list[str]]:
+    """Supported contribution ids and the reasons the other no-change notes fail."""
+    supported: set[str] = set()
+    problems: list[str] = []
+    evidence = {record.id: record for record in package.evidence}
+    known = {item.id for item in package.ledger_claims}
     ledger = {item.id: item for item in package.ledger_claims}
-    supported = set()
     for note in package.claims:
         if note.kind != ReviewClaimKind.comment or note.metadata.get("revision_requested") is not False:
             continue
         target = note.metadata.get("contribution_id")
+        label = target if isinstance(target, str) else note.id
         item = ledger.get(target) if isinstance(target, str) else None
-        if item and anchored.intersection(note.evidence_ids, item.in_paper_evidence_ids):
+        if item is None or item.metadata.get("kind") != "listed_contribution":
+            problems.append(f"{label}: no-change judgment does not name a listed contribution")
+            continue
+        if no_change_claim_is_grounded(item) is not True:
+            problems.append(
+                f"{item.id}: the claim text must be a claim_excerpt located in this manuscript"
+            )
+            continue
+        claim_text = item.metadata.get("claim_excerpt") or item.claim.primary
+        if manuscript is not None and not _located(claim_text, manuscript):
+            problems.append(
+                f"{item.id}: the claim text must be a claim_excerpt located in this manuscript"
+            )
+            continue
+        foreign = [
+            evidence_id
+            for evidence_id in note.evidence_ids
+            if evidence_id in evidence and names_other_contribution(evidence_id, item.id, known)
+        ]
+        if foreign:
+            problems.append(f"{item.id}: contribution id does not match the source evidence")
+            continue
+        cited = [
+            evidence_id
+            for evidence_id in note.evidence_ids
+            if evidence_id in item.in_paper_evidence_ids and evidence_id in evidence
+        ]
+        support = False
+        echo = False
+        unlocated = False
+        for evidence_id in cited:
+            record = evidence[evidence_id]
+            excerpt = (record.excerpt or "").strip()
+            if not excerpt:
+                continue
+            if passage_key(excerpt) == passage_key(claim_text):
+                echo = True
+                continue
+            if manuscript is not None:
+                if not _located(excerpt, manuscript):
+                    unlocated = True
+                    continue
+            elif not _anchor_matches(package, record):
+                unlocated = True
+                continue
+            support = True
+        if support:
             supported.add(item.id)
+        elif echo:
+            problems.append(f"{item.id}: the evidence excerpt is the claim itself")
+        elif unlocated:
+            problems.append(f"{item.id}: the supporting excerpt is not in this manuscript")
+        else:
+            problems.append(f"{item.id}: a no-change judgment needs a separate supporting excerpt")
+    return supported, problems
+
+
+def supported_contributions(
+    package: ReviewPackage, *, manuscript: str | None = None
+) -> set[str]:
+    """Contributions whose no-change note quotes this manuscript and a different passage."""
+    supported, _problems = no_change_audit(package, manuscript=manuscript)
     return supported
 
 
-def revision_feedback(package: ReviewPackage) -> dict:
+def revision_feedback(package: ReviewPackage, *, manuscript: str | None = None) -> dict:
     """Expose individual requests and their coverage without inferring document-wide approval."""
     tasks = []
     for issue in sort_issues(package.issues):
@@ -51,7 +171,7 @@ def revision_feedback(package: ReviewPackage) -> dict:
             }
         )
     task_ids = {task["issue_id"] for task in tasks}
-    supported = supported_contributions(package)
+    supported = supported_contributions(package, manuscript=manuscript)
     assessments = []
     for item in package.ledger_claims:
         if item.metadata.get("kind") != "listed_contribution":
