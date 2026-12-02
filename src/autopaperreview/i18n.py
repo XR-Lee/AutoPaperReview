@@ -608,6 +608,7 @@ def ensure_package_languages(package: ReviewPackage, languages: Sequence[str]) -
                 "evidence": ensure_localized(issue.evidence, languages),
                 "impact": ensure_localized(issue.impact, languages),
                 "required_action": ensure_localized(issue.required_action, languages),
+                "completion_check": ensure_localized(issue.completion_check, languages),
                 "first_read": (
                     issue.first_read.model_copy(
                         update={

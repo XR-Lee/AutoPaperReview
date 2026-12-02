@@ -283,6 +283,8 @@ autopaperreview doctor          Optional extras and adapters
 
 ### Agent harness and MCP
 
+An author agent can find `review.revision_feedback` in the outputs of `status` or MCP `report`. Check `manuscript_sha256`, then read the quote, evidence, requested action and completion check in each task. Each listed contribution has its own status. Dispatch edits for `revision_requested`, preserve a claim marked `no_revision_requested`, and send `needs_review` for further assessment. Rerun APR on the edited manuscript. See the [feedback evaluation](benchmarks/agent_feedback/README.md).
+
 A coding agent such as Claude Code or Codex CLI can act as the reviewer. APR writes the prompt packets, the agent reads them and writes a judgment drop, and APR checks the drop before the report runs. APR needs no API key in this mode. The agent's model reads the manuscript, so the manuscript goes wherever that model runs. APR can't see that egress, and `manuscript_left_machine` stays false.
 
 Create an agent project. Its `execute_review` stage uses `AgentJudgmentAdapter` with `fixture_path = "judgment.json"` and `verify_excerpts = true`.

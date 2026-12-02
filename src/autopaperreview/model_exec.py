@@ -125,6 +125,8 @@ from .models import (
     LedgerClaim,
     LocalizedText,
     QueryPerspective,
+    ReviewClaim,
+    ReviewClaimKind,
     ReviewIssue,
     ReviewPackage,
     ReviewRoute,
@@ -170,7 +172,13 @@ class StrictPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class ContributionItem(StrictPayload):
+class ContributionRevision(StrictPayload):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    action: str = Field(min_length=1)
+    completion_check: str = Field(min_length=1)
+
+
+class ContributionFields(StrictPayload):
     id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9._-]*$")
     claim: str = Field(min_length=1)
     excerpt: str = Field(min_length=1)
@@ -181,22 +189,75 @@ class ContributionItem(StrictPayload):
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
 
 
-class ContributionJudgment(StrictPayload):
-    items: list[ContributionItem] = Field(default_factory=list, min_length=1)
+class ContributionItem(ContributionFields):
+    revision: ContributionRevision | None
+    claim_excerpt: str | None = Field(default=None, min_length=1)
+
+
+class ContributionBatch(StrictPayload):
+    items: list[ContributionFields] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def unique_ids(self) -> "ContributionJudgment":
+    def unique_ids(self) -> "ContributionBatch":
         identifiers = [item.id for item in self.items]
         if len(identifiers) != len(set(identifiers)):
             raise ValueError("contribution ids must be unique")
         return self
 
 
-class ContributionWithAction(ContributionItem):
+class ContributionJudgment(ContributionBatch):
+    items: list[ContributionItem] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def grounded_items(self, info: ValidationInfo) -> "ContributionJudgment":
+        manuscript = (info.context or {}).get("manuscript")
+        for item in self.items:
+            if item.revision is not None:
+                continue
+            claim_quote = item.claim_excerpt
+            if not claim_quote and manuscript and item.claim.strip() and item.claim in manuscript:
+                claim_quote = item.claim
+            claim_span = (
+                _resolve_span(claim_quote, manuscript, allow_fuzzy=False)
+                if manuscript and claim_quote
+                else None
+            )
+            support_span = (
+                _resolve_span(item.excerpt, manuscript, allow_fuzzy=False)
+                if manuscript and item.excerpt.strip()
+                else None
+            )
+            distinct = bool(
+                claim_span
+                and support_span
+                and (support_span[1] <= claim_span[0] or claim_span[1] <= support_span[0])
+            )
+            if not item.claim_excerpt and distinct:
+                item.claim_excerpt = claim_quote
+            if not item.claim_excerpt or not item.claim_excerpt.strip() or not item.excerpt.strip():
+                raise ValueError(
+                    f"{item.id}: a no-change judgment needs the claim_excerpt and a separate supporting excerpt"
+                )
+            if manuscript is None:
+                continue
+            if not claim_span or not support_span:
+                raise ValueError(
+                    f"{item.id}: copy both the claim and its supporting observation from the manuscript"
+                )
+            if not distinct:
+                raise ValueError(
+                    f"{item.id}: the claim overlaps its own supporting excerpt. Quote the underlying "
+                    "observation separately and check that it entails every part of the claim. "
+                    "Request a correction if the observation contradicts it."
+                )
+        return self
+
+
+class ContributionWithAction(ContributionFields):
     required_action: str = Field(min_length=1, pattern=r"\S")
 
 
-class ContributionActionJudgment(ContributionJudgment):
+class ContributionActionJudgment(ContributionBatch):
     items: list[ContributionWithAction] = Field(min_length=1)
 
 
@@ -584,6 +645,7 @@ class ZhIssueText(StrictPayload):
     evidence: str = Field(min_length=1)
     impact: str = Field(min_length=1)
     required_action: str = Field(min_length=1)
+    completion_check: str | None = None
     paper_said: str = Field(min_length=1)
     explanation: str = Field(min_length=1)
 
@@ -591,6 +653,8 @@ class ZhIssueText(StrictPayload):
     def chinese_fields(self) -> "ZhIssueText":
         for name in ("title", "evidence", "impact", "required_action", "paper_said", "explanation"):
             _require_zh(getattr(self, name), f"{self.id}.{name}")
+        if self.completion_check is not None:
+            _require_zh(self.completion_check, f"{self.id}.completion_check")
         return self
 
 
@@ -627,6 +691,11 @@ class ZhHansJudgment(StrictPayload):
         if not isinstance(expected, dict):
             return self
         _same_ids([item.id for item in self.issues], list(expected.get("issue_ids") or []), "issue")
+        _same_ids(
+            [item.id for item in self.issues if item.completion_check is not None],
+            list(expected.get("completion_check_ids") or []),
+            "completion check",
+        )
         _same_ids([item.id for item in self.ledger], list(expected.get("ledger_ids") or []), "ledger")
         _same_ids(
             [item.dimension.value for item in self.dimensions],
@@ -667,8 +736,20 @@ _SCHEMAS: dict[str, type[BaseModel]] = {
 _SCHEMA_HINTS = {
     "contributions": (
         '{"items":[{"id":"C1","claim":"...","excerpt":"exact substring",'
-        '"tests":"...","comparator":"...","missing":"...","severity":"major","confidence":0.5}]} '
-        "items must contain at least one contribution."
+        '"tests":"...","comparator":"...","missing":"...","severity":"major","confidence":0.5,'
+        '"revision":{"action":"...","completion_check":"..."}}]} '
+        "Audit at least one contribution. Set revision to null when the supplied evidence supports the "
+        "claim at its stated scope. For revision=null, also provide claim_excerpt, the exact phrase asserting "
+        "the conclusion, and in excerpt a separate observation, derivation or result that supports it. "
+        "Do the arithmetic and check every metric and qualifier against that observation. If the two "
+        "disagree, request a revision. A repetition of the conclusion is insufficient. "
+        "Request a revision only for a specific discrepancy or evidence gap material to this claim. "
+        "Give the smallest feasible change, including narrowing the claim to existing evidence where "
+        "sufficient. State the observable condition a second reader can check in the revised draft. "
+        "Before requesting an edit, apply your proposed completion check to the current sentence and record. "
+        "If they already satisfy it, return null. Limit the audit to what that sentence asserts. "
+        "Treat reported measurements as fixed evidence. Never propose changing observations to fit a claim. "
+        "Keep comparator as context. Do not ask for new results as if they already exist."
     ),
     "contributions-action": (
         '{"items":[{"id":"C1","claim":"...","excerpt":"exact substring",'
@@ -815,6 +896,7 @@ _SCHEMA_HINTS = {
         '"ledger":[{"id":"C1","claim":"...","risk":"..."}],'
         '"dimensions":[{"dimension":"experimental_soundness","rationale":"..."}]} '
         "Write Simplified Chinese. Every string must contain Chinese characters. "
+        "For each issue with a completion_check in the input, also translate completion_check. "
         "Ids and dimension names must match the accepted English records."
     ),
 }
@@ -1111,7 +1193,7 @@ def _literal_excerpt_start(excerpt: str, source: str) -> int:
     return -1
 
 
-def _resolve_span(excerpt: str, source: str) -> tuple[int, int, bool] | None:
+def _resolve_span(excerpt: str, source: str, *, allow_fuzzy: bool = True) -> tuple[int, int, bool] | None:
     """Return source offsets and whether the excerpt was an exact substring."""
     start = _literal_excerpt_start(excerpt, source)
     if start >= 0:
@@ -1122,6 +1204,8 @@ def _resolve_span(excerpt: str, source: str) -> tuple[int, int, bool] | None:
     if start >= 0:
         end = start + len(needle)
         return origins[start], origins[end - 1] + 1, False
+    if not allow_fuzzy:
+        return None
     fuzzy = _fuzzy_normalized_span(needle, normalized, origins)
     if fuzzy is None:
         return None
@@ -2477,7 +2561,7 @@ def rubric_prompt_text() -> str:
 
 
 def judgment_prompt_fingerprint(
-    *, grounded_weaknesses: bool = False, contribution_actions: bool = False
+    *, grounded_weaknesses: bool = False, contribution_actions: bool = False, contribution_feedback: bool = False
 ) -> str:
     """Hash of the text the adapter adds beyond the route packet. A prompt edit busts the cache."""
     from .hashing import digest_excerpt
@@ -2506,6 +2590,8 @@ def judgment_prompt_fingerprint(
             f"forecast-k1-v1-full-text-{FULL_TEXT_MAX_CHARS}",
         ]
     )
+    if contribution_feedback:
+        blob += "\ncontribution-grounding-v2\n" + _system_prompt("contributions")
     return digest_excerpt(blob)
 
 
@@ -3358,6 +3444,7 @@ def _zh_user_content(
                 "evidence": issue.evidence.primary,
                 "impact": issue.impact.primary,
                 "required_action": issue.required_action.primary,
+                **({"completion_check": issue.completion_check.primary} if issue.completion_check else {}),
                 "paper_said": issue.first_read.paper_said.primary if issue.first_read else issue.title.primary,
                 "explanation": issue.first_read.explanation.primary if issue.first_read else issue.impact.primary,
             }
@@ -3395,6 +3482,7 @@ def _apply_zh_hans(
     context = {
         "zh_hans": {
             "issue_ids": [issue.id for issue in issues],
+            "completion_check_ids": [issue.id for issue in issues if issue.completion_check],
             "ledger_ids": [claim.id for claim in claims],
             "dimensions": [score.dimension.value for score in scores],
         }
@@ -3427,6 +3515,10 @@ def _apply_zh_hans(
                     "evidence": _translated(issue.evidence, item.evidence),
                     "impact": _translated(issue.impact, item.impact),
                     "required_action": _translated(issue.required_action, item.required_action),
+                    "completion_check": (
+                        _translated(issue.completion_check, item.completion_check)
+                        if issue.completion_check and item.completion_check else None
+                    ),
                     "first_read": first,
                 }
             )
@@ -3479,14 +3571,24 @@ def _run_judgments(
         if settings["contribution_actions"]:
             payload = session.complete("contributions-action", packet, ContributionActionJudgment)
         else:
-            payload = session.complete("contributions", packet, ContributionJudgment)
-        assert isinstance(payload, ContributionJudgment)
+            payload = session.complete(
+                "contributions", packet, ContributionJudgment, context={"manuscript": request.source_text}
+            )
+        assert isinstance(payload, (ContributionJudgment, ContributionActionJudgment))
         for item in payload.items:
+            if isinstance(item, ContributionWithAction):
+                action = item.required_action
+                completion_check = None
+                claim_excerpt = None
+            else:
+                action = item.revision.action if item.revision else None
+                completion_check = item.revision.completion_check if item.revision else None
+                claim_excerpt = item.claim_excerpt
             anchor = locate_excerpt(
                 item.excerpt,
                 manuscript=request.source_text,
                 manuscript_sha=request.manuscript.sha256,
-                snapshots=snapshots,
+                snapshots=snapshots if action else [],
             )
             if anchor is None:
                 session.reject(
@@ -3503,7 +3605,7 @@ def _run_judgments(
                 id=item.id,
                 claim=_localized(item.claim),
                 in_paper_evidence_ids=[evidence_id],
-                risk=_localized(item.missing),
+                risk=_localized(item.missing) if action else None,
                 anchor=anchor,
                 metadata={
                     "kind": "listed_contribution",
@@ -3511,8 +3613,14 @@ def _run_judgments(
                     "tests": item.tests,
                     "comparator": item.comparator,
                     "audit": "model",
+                    "revision_requested": action is not None,
+                    **({"claim_excerpt": claim_excerpt} if claim_excerpt else {}),
                 },
             )
+            claims.append(claim)
+            known_claims[claim.id] = claim
+            if action is None:
+                continue
             issue = ReviewIssue(
                 id=f"I-{item.id}",
                 severity=item.severity,
@@ -3521,9 +3629,8 @@ def _run_judgments(
                 location=f"Contribution {item.id}",
                 evidence=_localized(item.tests),
                 impact=_localized(item.missing),
-                required_action=_localized(
-                    item.required_action if isinstance(item, ContributionWithAction) else item.comparator
-                ),
+                required_action=_localized(action),
+                completion_check=_localized(completion_check) if completion_check else None,
                 confidence=item.confidence,
                 route_ids=_route_ids(route_id, request.routes),
                 source_ids=["S1"],
@@ -3536,11 +3643,9 @@ def _run_judgments(
                     quote,
                     blocking=item.severity in {Severity.critical, Severity.major},
                 ),
-                metadata={"judgment": "contributions"},
+                metadata={"judgment": "contributions", "contribution_id": item.id},
             )
-            claims.append(claim)
             issues.append(issue)
-            known_claims[claim.id] = claim
             known_issues[issue.id] = issue
 
     if "ledger" in judgments:
@@ -3751,6 +3856,22 @@ def _run_judgments(
         sources=[source],
         evidence=evidence,
         issues=issues,
+        claims=[
+            ReviewClaim(
+                id=f"review-{claim.id}",
+                kind=ReviewClaimKind.comment,
+                text=LocalizedText(
+                    primary=f"No revision requested for this claim. {claim.claim.primary}",
+                    translations={
+                        "zh-Hans": f"该项主张无需修改。{claim.claim.resolve('zh-Hans')}"
+                    } if claim.claim.has_language("zh-Hans") else {},
+                ),
+                evidence_ids=claim.in_paper_evidence_ids,
+                source_ids=["S1"],
+                metadata={"contribution_id": claim.id, "revision_requested": False},
+            )
+            for claim in claims if claim.metadata.get("revision_requested") is False
+        ],
         ledger_claims=claims,
         agenda=agenda,
         dimension_scores=scores,

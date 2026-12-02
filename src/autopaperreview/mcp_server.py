@@ -224,7 +224,7 @@ TOOLS = (
     Tool(
         "report",
         "Read the review report",
-        "Return review_report.md in pages, with the paths of the review package, the PDF report, and the "
+        "Return review_report.md in pages. Outputs include the review package, revision_feedback.json for authors, the PDF report and the "
         "annotated manuscript when they exist. Fails until the run is complete.",
         _schema({"config": CONFIG, "offset": OFFSET, "max_chars": MAX_CHARS}, ["config"]),
         read_only=True,

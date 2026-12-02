@@ -932,6 +932,9 @@ def _render_monolingual(package: ReviewPackage, language: str) -> str:
             ]
         )
 
+        if issue.completion_check:
+            lines.extend([f"**Completion check.** {issue.completion_check.resolve(language)}", ""])
+
     index_lines = _evidence_index_lines(package)
     if index_lines:
         lines.extend(["## Evidence Index", ""])
@@ -1128,6 +1131,10 @@ def _render_multilingual(package: ReviewPackage, languages: Sequence[str]) -> st
         lines.append("**Required action / 需采取的行动.**")
         lines.extend(_prose_items(issue.required_action, languages, field=f"{issue.id}.required_action"))
         lines.append("")
+        if issue.completion_check:
+            lines.append("**Completion check / 修改验收条件.**")
+            lines.extend(_prose_items(issue.completion_check, languages, field=f"{issue.id}.completion_check"))
+            lines.append("")
 
     index_lines = _evidence_index_lines(package)
     if index_lines:

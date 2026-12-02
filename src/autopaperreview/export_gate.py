@@ -7,8 +7,10 @@ from collections.abc import Sequence
 from pydantic import BaseModel, ConfigDict, Field
 
 from .figures import caption_inventory
+from .ledger import covering_contribution_issues
 from .models import OverallScoreMethod, ReviewIssue, ReviewPackage, RouteKind, Severity
 from .readability import first_read_gate_errors, is_major
+from .revision_feedback import supported_contributions
 from .rubrics import COEFFICIENT_SET, DIMENSION_BANDS
 from .visual import finding_matches_caption
 
@@ -50,20 +52,11 @@ def _uncovered_contributions(package: ReviewPackage) -> list[str]:
     ]
     if not listed:
         return []
-    blob = " ".join(
-        [
-            *[issue.location for issue in package.issues],
-            *[issue.evidence.primary for issue in package.issues],
-            *[issue.title.primary for issue in package.issues],
-        ]
-    ).lower()
-    missing: list[str] = []
-    for item in listed:
-        index = item.metadata.get("index")
-        markers = [item.id.lower(), f"contribution {index}", f"contribution ({index})"]
-        if not any(marker in blob for marker in markers):
-            missing.append(item.id)
-    return missing
+    reviewed = supported_contributions(package)
+    return [
+        item.id for item in listed
+        if item.id not in reviewed and not covering_contribution_issues(package, item)
+    ]
 
 
 def _cited_figures(package: ReviewPackage) -> set[str]:
@@ -134,7 +127,7 @@ def export_gate_errors(
         missing_contrib = _uncovered_contributions(package)
         if missing_contrib:
             errors.append(
-                "export gate requires an issue covering each listed contribution; "
+                "export gate requires an issue or evidence-backed assessment for each listed contribution; "
                 f"missing: {missing_contrib}"
             )
     if params.require_rubric_bands:

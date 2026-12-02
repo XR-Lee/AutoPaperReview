@@ -50,18 +50,23 @@ def _contribution_markers(claim: LedgerClaim) -> list[str]:
 
 def covering_contribution_issues(package: ReviewPackage, claim: LedgerClaim) -> list:
     markers = _contribution_markers(claim)
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(m) for m in markers) + r")(?!\w)")
     hits = []
     for issue in package.issues:
+        explicit = issue.metadata.get("contribution_id")
+        if explicit:
+            if explicit == claim.id:
+                hits.append(issue)
+            continue
         blob = " ".join(
             [
                 issue.location,
                 issue.title.primary,
                 issue.evidence.primary,
                 " ".join(issue.tags),
-                str(issue.metadata.get("contribution_id") or ""),
             ]
         ).lower()
-        if any(marker in blob for marker in markers):
+        if pattern.search(blob):
             hits.append(issue)
     preferred = [
         issue
@@ -94,7 +99,7 @@ def apply_contribution_audits(package: ReviewPackage) -> ReviewPackage:
         updated.append(
             claim.model_copy(
                 update={
-                    "risk": issue.evidence,
+                    "risk": claim.risk if claim.metadata.get("judgment") == "contributions" else issue.evidence,
                     "in_paper_evidence_ids": evidence_ids,
                     "metadata": metadata,
                 }

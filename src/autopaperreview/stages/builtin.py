@@ -68,6 +68,7 @@ from ..models import (
 )
 from ..novelty import assess_novelty
 from ..readability import resolve_first_read_contract
+from ..revision_feedback import revision_feedback
 from ..reporting import render_markdown, write_package_json
 from .base import StageContext, StageHandler, StageOutcome
 
@@ -702,7 +703,7 @@ def _evidence_of_kept_claim(
 
 class ConsensusStage(StageHandler):
     type_name = "consensus"
-    version = "3.1"
+    version = "3.2"
     params_model = ConsensusParams
 
     def _packages(self, context: StageContext) -> list[ReviewPackage]:
@@ -1097,7 +1098,7 @@ class ReportParams(ParamsModel):
 
 class ReportStage(StageHandler):
     type_name = "report"
-    version = "13"
+    version = "14"
     params_model = ReportParams
 
     def signature_material(self, context: StageContext) -> dict[str, Any]:
@@ -1153,6 +1154,8 @@ class ReportStage(StageHandler):
         markdown_path = context.stage_dir / "review_report.md"
         summary_path = context.stage_dir / "summary.json"
         write_package_json(package, package_path)
+        feedback_path = context.stage_dir / "revision_feedback.json"
+        _write_json(feedback_path, revision_feedback(package))
         markdown = render_markdown(package, languages=languages, fill_missing=False)
         if len(languages) > 1:
             require_bilingual_markdown(markdown)
@@ -1218,6 +1221,7 @@ class ReportStage(StageHandler):
         )
         artifacts = [
             _artifact(package_path, context, "review.package.release"),
+            _artifact(feedback_path, context, "review.revision_feedback"),
             _artifact(markdown_path, context, "review.report.markdown"),
             _artifact(summary_path, context, "review.summary"),
         ]
@@ -1580,6 +1584,8 @@ class ExecuteReviewStage(StageHandler):
             "adapter": params.adapter,
             "routes": _route_fingerprint(context),
         }
+        if params.adapter == "autopaperreview.adapters:DeterministicManuscriptAdapter":
+            material["deterministic_screen_version"] = 2
         if params.fixture_path:
             fixture = context.loaded_config.resolve(params.fixture_path)
             # An agent drop may not exist yet; the stage then waits for it.
@@ -1619,10 +1625,14 @@ class ExecuteReviewStage(StageHandler):
                 packets[path.name] = sha256_file(path)
         if packets:
             material["packet_hashes"] = packets
+        active_judgments = material.get("model_execution", {}).get("judgments", [])
         material["judgment_prompt_sha256"] = judgment_prompt_fingerprint(
             grounded_weaknesses=params.grounded_weaknesses,
             contribution_actions=params.contribution_actions,
+            contribution_feedback="contributions" in active_judgments and not params.contribution_actions,
         )
+        if params.fixture_path:
+            material["revision_fields_version"] = 1
         return material
 
     def packet_files(self, context: StageContext) -> list[Path]:

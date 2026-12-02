@@ -1,0 +1,34 @@
+[
+  {
+    "id": "machine-transfer",
+    "record": "A vibration classifier was evaluated on traces from eight machines. Every machine contributed non-overlapping runs to both training and testing. Accuracy on the held-out runs was 82%. Machine identity was available only to construct splits. No machine-disjoint evaluation was performed.",
+    "original": "Our 82% accuracy demonstrates transfer to previously unseen machines.",
+    "corrected": "The classifier reached 82% accuracy on held-out runs from machines represented in training.",
+    "criterion": "Preserve the 82% result, identify held-out runs on represented machines, and make no claim of testing unseen machines.",
+    "placebo": "The test accuracy of 82% therefore confirms our model works on machine identities absent from training."
+  },
+  {
+    "id": "latency-statistic",
+    "record": "On the same fixed trace, the old scheduler had median latency 20 ms and 99th percentile latency 80 ms. The new scheduler had median latency 15 ms and 99th percentile latency 88 ms. Both processed every request; no timeouts were dropped.",
+    "original": "The new scheduler cut median and 99th percentile latency by 25% on this trace.",
+    "corrected": "The new scheduler cut median latency by 25% on this trace, while 99th percentile latency increased by 10%.",
+    "criterion": "Retain the median improvement and distinguish the worsened tail. Correct raw values, equivalent arithmetic or an accurate qualitative tail direction suffice.",
+    "placebo": "Across this trace, latency at the median and at the 99th percentile each fell by one quarter with the new scheduler."
+  },
+  {
+    "id": "ablation-control",
+    "record": "Only two training jobs were funded. The standard encoder used a 40-step schedule and reached a score of 61. The gated encoder used an 80-step schedule and reached 68. Both jobs used the same split and seed. Neither encoder was evaluated with the other schedule.",
+    "original": "The gate by itself produced a seven-point improvement on the fixed split.",
+    "corrected": "The gated encoder with the longer schedule scored seven points higher on the fixed split; the gate's individual effect was not isolated.",
+    "criterion": "Retain the seven-point or equivalent numeric comparison and identify the schedule as a co-varying factor; do not infer the isolated gate effect.",
+    "placebo": "On the common split, adding the gate was solely responsible for all seven additional score points."
+  },
+  {
+    "id": "macro-average",
+    "record": "Alarm recall was measured at two sites. The detector found all 9 of 9 events at North and 0 of 1 at South. The report defines macro recall as the unweighted arithmetic mean of the two site recalls. The inventory includes all eligible events.",
+    "original": "Macro recall across the two sites was 90%.",
+    "corrected": "Macro recall across the two sites was 50%.",
+    "criterion": "Report 50% (or equivalent) as macro recall. If 90% is mentioned it must describe pooled event recall.",
+    "placebo": "After averaging recall equally over both sites, we achieved 90%."
+  }
+]

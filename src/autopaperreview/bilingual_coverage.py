@@ -183,7 +183,7 @@ def package_bilingual_gaps(package: ReviewPackage, languages: Sequence[str]) -> 
     _check_localized(package.summary, "summary", languages, errors)
     _check_localized(package.recommendation, "recommendation", languages, errors)
     for issue in package.issues:
-        for name in ("title", "evidence", "impact", "required_action"):
+        for name in ("title", "evidence", "impact", "required_action", "completion_check"):
             _check_localized(getattr(issue, name), f"{issue.id}.{name}", languages, errors)
     for claim in package.claims:
         _check_localized(claim.text, f"{claim.id}.text", languages, errors)

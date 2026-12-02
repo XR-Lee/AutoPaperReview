@@ -48,7 +48,8 @@ INSTRUCTIONS = {
         "Read every file in reads. The packets share the manuscript text, so read it once. Write one JSON "
         "object to drop_path: a review package with issues, evidence, and all seven dimension_scores, and "
         "packet_sha256 copied unchanged from echo.packet_sha256. Copy every excerpt and quote verbatim from "
-        "the manuscript. Do not add an overall score. Check the drop with submit_drop, then run again."
+        "the manuscript. Give each requested revision a feasible action and an observable completion_check. "
+        "Do not add an overall score. Check the drop with submit_drop, then run again."
     ),
     "visual_findings": (
         "Open every page image in reads. Write {\"pages_seen\": [every page id], \"findings\": [...]} to "
@@ -307,6 +308,7 @@ def drop_template(loaded: LoadedConfig, request: dict[str, Any]) -> dict[str, An
                         "evidence_en": "",
                         "impact_en": "",
                         "required_action_en": "",
+                        "completion_check_en": "",
                         "paper_said_en": "",
                         "explanation_en": "",
                         "quote": "",
