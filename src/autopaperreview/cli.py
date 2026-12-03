@@ -798,7 +798,7 @@ id = "report"
 type = "report"
 depends_on = ["consensus"]
 [stages.params]
-min_issues = 1
+min_issues = 0
 require_ledger = true
 require_first_read_on_major = true
 require_quote_on_major = true
@@ -1007,7 +1007,7 @@ id = "report"
 type = "report"
 depends_on = ["consensus"]
 [stages.params]
-min_issues = 1
+min_issues = 0
 require_ledger = true
 require_integrity = true
 require_first_read_on_major = true
@@ -1088,6 +1088,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="autopaperreview")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command", required=True)
+
+    from .proposal.cli import register as register_proposal_review
+
+    register_proposal_review(subparsers)
 
     validate = subparsers.add_parser("validate", help="validate a review TOML file and local paths")
     validate.add_argument("config")

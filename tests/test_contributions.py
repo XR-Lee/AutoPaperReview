@@ -230,6 +230,20 @@ class ContributionLedgerTests(unittest.TestCase):
         errors = export_gate_errors(package, ExportGateParams(require_contribution_coverage=True))
         self.assertFalse(any("listed contribution" in item for item in errors))
 
+    def test_contribution_id_matches_beside_chinese_text_but_not_inside_a_longer_id(self):
+        from autopaperreview.ledger import covering_contribution_issues
+
+        claims = build_ledger_claims(PAREN_MANUSCRIPT, manuscript_sha256="a" * 64)
+        beside = make_issue(id="I-zh", location="贡献C1的证据")
+        longer = make_issue(id="I-long", location="See C10 and contribution 10")
+        package = ReviewPackage(
+            project_id="ids",
+            manuscript=make_artifact(),
+            ledger_claims=claims,
+            issues=[beside, longer],
+        )
+        self.assertEqual([issue.id for issue in covering_contribution_issues(package, claims[0])], ["I-zh"])
+
 
 if __name__ == "__main__":
     unittest.main()

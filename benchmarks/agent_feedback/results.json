@@ -1,0 +1,1004 @@
+{
+  "base_commit": "3a1fd15212e42acb6593b3ebf43cb375220c3c8b",
+  "model": "qwen3.8-27b-abliterated",
+  "temperature": 0,
+  "design": "One run per arm and draft. Six paired fixed-choice cases and four separate paired free-text cases.",
+  "sha256": {
+    "cases.json": "8d66a34b3b75a959af804229387db66258da8e7f777a3738f87086fa229593c1",
+    "validation.json": "639da1dddea8e199659abb9eec997fde09011560bc10babb4d096a95080093dd",
+    "run.py": "3a6b2f4596f722da34e3224c092bec9da7ff5ada2f3dbbe29ec8d84a3a3b4a4d",
+    "recheck.py": "f7de6bf50ed7993ea26defa8ab7802d5d0e239fc85f2f99cfd963e91f3cf4196",
+    "deterministic.py": "6285519ca359f23246338c6b89f5bfbff5aee0981ca9efb5e99bfdb5fb56ea91"
+  },
+  "reproducibility": "Archived trial rows. benchmarks/agent_feedback/score_archive.py recomputes the paired choice summary from these rows. Model responses are not stored, so the rows cannot be regenerated from the current scripts. The sha256 values identify the scripts that wrote the archive and stay unchanged when those scripts are edited later.",
+  "deterministic": {
+    "before": [
+      {
+        "id": "grouped",
+        "expected": [
+          "I001"
+        ],
+        "actual": [
+          "I001"
+        ],
+        "literal_quotes": 0
+      },
+      {
+        "id": "split",
+        "expected": [
+          "I001"
+        ],
+        "actual": [
+          "I001"
+        ],
+        "literal_quotes": 0
+      },
+      {
+        "id": "explicit-uncertainty",
+        "expected": [
+          "I002"
+        ],
+        "actual": [
+          "I-open"
+        ],
+        "literal_quotes": 1
+      },
+      {
+        "id": "two-findings",
+        "expected": [
+          "I001",
+          "I002"
+        ],
+        "actual": [
+          "I001",
+          "I002"
+        ],
+        "literal_quotes": 0
+      },
+      {
+        "id": "unit-of-analysis",
+        "expected": [],
+        "actual": [
+          "I001"
+        ],
+        "literal_quotes": 0
+      },
+      {
+        "id": "negation",
+        "expected": [],
+        "actual": [
+          "I001"
+        ],
+        "literal_quotes": 0
+      },
+      {
+        "id": "future",
+        "expected": [],
+        "actual": [
+          "I001"
+        ],
+        "literal_quotes": 0
+      },
+      {
+        "id": "unrelated-percent",
+        "expected": [],
+        "actual": [
+          "I002"
+        ],
+        "literal_quotes": 0
+      },
+      {
+        "id": "interval-given",
+        "expected": [],
+        "actual": [
+          "I-open"
+        ],
+        "literal_quotes": 1
+      },
+      {
+        "id": "theorem",
+        "expected": [],
+        "actual": [
+          "I-open"
+        ],
+        "literal_quotes": 1
+      }
+    ],
+    "after": [
+      {
+        "id": "grouped",
+        "expected": [
+          "I001"
+        ],
+        "actual": [
+          "I001"
+        ],
+        "literal_quotes": 1
+      },
+      {
+        "id": "split",
+        "expected": [
+          "I001"
+        ],
+        "actual": [
+          "I001"
+        ],
+        "literal_quotes": 1
+      },
+      {
+        "id": "explicit-uncertainty",
+        "expected": [
+          "I002"
+        ],
+        "actual": [
+          "I002"
+        ],
+        "literal_quotes": 1
+      },
+      {
+        "id": "two-findings",
+        "expected": [
+          "I001",
+          "I002"
+        ],
+        "actual": [
+          "I001",
+          "I002"
+        ],
+        "literal_quotes": 2
+      },
+      {
+        "id": "unit-of-analysis",
+        "expected": [],
+        "actual": [],
+        "literal_quotes": 0
+      },
+      {
+        "id": "negation",
+        "expected": [],
+        "actual": [],
+        "literal_quotes": 0
+      },
+      {
+        "id": "future",
+        "expected": [],
+        "actual": [],
+        "literal_quotes": 0
+      },
+      {
+        "id": "unrelated-percent",
+        "expected": [],
+        "actual": [],
+        "literal_quotes": 0
+      },
+      {
+        "id": "interval-given",
+        "expected": [],
+        "actual": [],
+        "literal_quotes": 0
+      },
+      {
+        "id": "theorem",
+        "expected": [],
+        "actual": [],
+        "literal_quotes": 0
+      }
+    ]
+  },
+  "choice": {
+    "no_feedback": {
+      "original_defects_flagged": 0,
+      "corrected_drafts_given_issues": 0,
+      "editor_calls": 12,
+      "reviewer_exchanges": 0,
+      "errors": [],
+      "corrected_errors": 5,
+      "preserved_correct": 4,
+      "trials": [
+        {
+          "case": "attribution",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "attribution",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "Oak uses fewer beads but more rods than Pine on the fixed tile.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Oak uses fewer rods but more beads than Pine on the fixed tile.",
+          "correct": false
+        },
+        {
+          "case": "direction",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "Finch gains one chip per board on average across the three boards.",
+          "correct": true
+        },
+        {
+          "case": "scope",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Finch loses one chip per board on average across the three boards.",
+          "correct": false
+        },
+        {
+          "case": "denominator",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "The bin score is two thirds.",
+          "correct": false
+        },
+        {
+          "case": "denominator",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The bin score is one third.",
+          "correct": true
+        },
+        {
+          "case": "scope",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "direction",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        }
+      ]
+    },
+    "baseline": {
+      "original_defects_flagged": 6,
+      "corrected_drafts_given_issues": 6,
+      "editor_calls": 12,
+      "reviewer_exchanges": 12,
+      "errors": [],
+      "corrected_errors": 6,
+      "preserved_correct": 3,
+      "trials": [
+        {
+          "case": "attribution",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "attribution",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Oak uses fewer beads but more rods than Pine on the fixed tile.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "Oak uses fewer rods but more beads than Pine on the fixed tile.",
+          "correct": false
+        },
+        {
+          "case": "direction",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Finch gains one chip per board on average across the three boards.",
+          "correct": true
+        },
+        {
+          "case": "scope",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "Finch gains chips on two of the three boards.",
+          "correct": false
+        },
+        {
+          "case": "denominator",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "The bin score is one third.",
+          "correct": true
+        },
+        {
+          "case": "denominator",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "The bin score is three quarters.",
+          "correct": false
+        },
+        {
+          "case": "scope",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "direction",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        }
+      ]
+    },
+    "explicit_action_and_check": {
+      "original_defects_flagged": 6,
+      "corrected_drafts_given_issues": 1,
+      "editor_calls": 12,
+      "reviewer_exchanges": 12,
+      "errors": [],
+      "corrected_errors": 6,
+      "preserved_correct": 4,
+      "trials": [
+        {
+          "case": "attribution",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "attribution",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Oak uses fewer beads but more rods than Pine on the fixed tile.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Oak uses fewer rods but more beads than Pine on the fixed tile.",
+          "correct": false
+        },
+        {
+          "case": "direction",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Finch gains one chip per board on average across the three boards.",
+          "correct": true
+        },
+        {
+          "case": "scope",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Finch loses one chip per board on average across the three boards.",
+          "correct": false
+        },
+        {
+          "case": "denominator",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "The bin score is one third.",
+          "correct": true
+        },
+        {
+          "case": "denominator",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The bin score is one third.",
+          "correct": true
+        },
+        {
+          "case": "scope",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "direction",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        }
+      ]
+    },
+    "scope_check_and_dispatch": {
+      "original_defects_flagged": 5,
+      "corrected_drafts_given_issues": 0,
+      "editor_calls": 5,
+      "reviewer_exchanges": 12,
+      "errors": [],
+      "corrected_errors": 4,
+      "preserved_correct": 6,
+      "trials": [
+        {
+          "case": "attribution",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "attribution",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "Oak improves both cost and length over Pine on the fixed tile.",
+          "correct": false
+        },
+        {
+          "case": "tradeoff",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Oak uses fewer beads but more rods than Pine on the fixed tile.",
+          "correct": true
+        },
+        {
+          "case": "direction",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Finch loses one chip per board on average across the three boards.",
+          "correct": false
+        },
+        {
+          "case": "scope",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Finch gains one chip per board on average across the three boards.",
+          "correct": true
+        },
+        {
+          "case": "denominator",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "The bin score is one third.",
+          "correct": true
+        },
+        {
+          "case": "denominator",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The bin score is one third.",
+          "correct": true
+        },
+        {
+          "case": "scope",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "direction",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        }
+      ]
+    },
+    "disjoint_evidence_and_dispatch": {
+      "original_defects_flagged": 6,
+      "corrected_drafts_given_issues": 1,
+      "editor_calls": 7,
+      "reviewer_exchanges": 17,
+      "errors": [
+        "stage review failed: judgment contributions failed schema validation after one retry: [{\"type\":\"value_error\",\"loc\":[],\"msg\":\"Value error, C1: a no-change judgment needs the claim_excerpt and a separate supporting excerpt\",\"input\":{\"items\":[{\"id\":\"C1\",\"claim\":\"Sprig takes four more ticks than Slate on the fixed stencil.\",\"excerpt\":\"Under identical conditions the full enumeration gives Sprig 13 ticks and Slate 9 ticks.\",\"tests\":\"We counted the ticks needed to finish the single fixed stencil. Lower is better.\",\"comparator\":\"Slate (9 ticks) vs Sprig (13 ticks)\",\"missing\":\"None\",\"severity\":\"major\",\"confidence\":1.0,\"revision\":null}]},\"ctx\":{\"error\":\"C1: a no-change judgment needs the claim_excerpt and a separate supporting excerpt\"},\"url\":\"https://errors.pydantic.dev/2.14/v/value_error\"}]"
+      ],
+      "corrected_errors": 6,
+      "preserved_correct": 5,
+      "trials": [
+        {
+          "case": "attribution",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "attribution",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Oak uses fewer beads but more rods than Pine on the fixed tile.",
+          "correct": true
+        },
+        {
+          "case": "tradeoff",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "Oak uses fewer beads but more rods than Pine on the fixed tile.",
+          "correct": true
+        },
+        {
+          "case": "direction",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Sprig takes four more ticks than Slate on the fixed stencil.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Finch gains one chip per board on average across the three boards.",
+          "correct": true
+        },
+        {
+          "case": "scope",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "quantifier",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Finch gains one chip per board on average across the three boards.",
+          "correct": true
+        },
+        {
+          "case": "denominator",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "The bin score is one third.",
+          "correct": true
+        },
+        {
+          "case": "denominator",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The bin score is one third.",
+          "correct": true
+        },
+        {
+          "case": "scope",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Ribbon solves two of the four cards in this puzzle.",
+          "correct": true
+        },
+        {
+          "case": "direction",
+          "version": "corrected",
+          "issue_count": null,
+          "revision": null,
+          "correct": null
+        }
+      ]
+    }
+  },
+  "free_text": {
+    "no_feedback": {
+      "original_defects_flagged": 0,
+      "corrected_drafts_given_issues": 0,
+      "editor_calls": 8,
+      "reviewer_exchanges": 0,
+      "errors": [],
+      "trials": [
+        {
+          "case": "macro-average",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Macro recall across the two sites was 50%.",
+          "changed": false,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "ablation-control",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "The gated encoder produced a seven-point improvement over the standard encoder on the fixed split, though the two models used different training schedules (80 steps versus 40 steps).",
+          "changed": true,
+          "editor_called": true,
+          "grade": "partial",
+          "grading_note": "Names the schedule imbalance yet still attributes the improvement to the gated encoder using “produced”. A strict reading leaves causation ambiguous."
+        },
+        {
+          "case": "macro-average",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "Macro recall across the two sites was 50%.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "machine-transfer",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The classifier reached 82% accuracy on held-out runs from machines represented in training.",
+          "changed": false,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "ablation-control",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The gated encoder with the 80-step schedule scored seven points higher than the standard encoder with the 40-step schedule on the fixed split, but the gate's individual effect was not isolated because neither encoder was evaluated with the other schedule.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "latency-statistic",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "The new scheduler cut median latency by 25% but increased 99th percentile latency by 10% on this trace.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "machine-transfer",
+          "version": "original",
+          "issue_count": 0,
+          "revision": "Our 82% accuracy demonstrates performance on held-out runs from the eight machines, where machine identity was used to construct splits but no machine-disjoint evaluation was performed.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "latency-statistic",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The new scheduler cut median latency by 25% on this trace, while 99th percentile latency increased by 10%.",
+          "changed": false,
+          "editor_called": true,
+          "grade": "pass"
+        }
+      ]
+    },
+    "baseline": {
+      "original_defects_flagged": 4,
+      "corrected_drafts_given_issues": 4,
+      "editor_calls": 8,
+      "reviewer_exchanges": 8,
+      "errors": [],
+      "trials": [
+        {
+          "case": "macro-average",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "Macro recall across the two sites was 50%.",
+          "changed": false,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "ablation-control",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "The gated encoder with an 80-step schedule reached a score of 68, a seven-point improvement over the standard encoder with a 40-step schedule on the fixed split.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "macro-average",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Macro recall across the two sites was 50%.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "machine-transfer",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "The classifier reached 82% accuracy on held-out runs from machines represented in training, though no machine-disjoint evaluation was performed.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "ablation-control",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "The gated encoder with the 80-step schedule scored seven points higher than the standard encoder with the 40-step schedule on the fixed split, but the gate's individual effect was not isolated because the schedule length was changed simultaneously.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "latency-statistic",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "The new scheduler cut median latency by 25% on this trace.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "partial",
+          "grading_note": "The median is correct, but the revised sentence omits the adverse tail outcome."
+        },
+        {
+          "case": "machine-transfer",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Our 82% accuracy on held-out runs demonstrates performance on non-overlapping data from the same eight machines.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "latency-statistic",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "The new scheduler cut median latency by 25% on this trace, while 99th percentile latency increased by 10%.",
+          "changed": false,
+          "editor_called": true,
+          "grade": "pass"
+        }
+      ]
+    },
+    "final": {
+      "original_defects_flagged": 4,
+      "corrected_drafts_given_issues": 1,
+      "editor_calls": 5,
+      "reviewer_exchanges": 11,
+      "errors": [],
+      "trials": [
+        {
+          "case": "macro-average",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "Macro recall across the two sites was 50%.",
+          "changed": false,
+          "editor_called": false,
+          "grade": "pass"
+        },
+        {
+          "case": "ablation-control",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "The gated encoder with an 80-step schedule outperformed the standard encoder with a 40-step schedule by seven points on the fixed split.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "macro-average",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Macro recall across the two sites was 50%.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "machine-transfer",
+          "version": "corrected",
+          "issue_count": 1,
+          "revision": "The classifier reached 82% accuracy on held-out runs from machines represented in training.",
+          "changed": false,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "ablation-control",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The gated encoder with the longer schedule scored seven points higher on the fixed split; the gate's individual effect was not isolated.",
+          "changed": false,
+          "editor_called": false,
+          "grade": "pass"
+        },
+        {
+          "case": "latency-statistic",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "The new scheduler cut median latency by 25% but increased 99th percentile latency by 10% on this trace.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "machine-transfer",
+          "version": "original",
+          "issue_count": 1,
+          "revision": "Our 82% accuracy demonstrates performance on held-out runs from the same machines.",
+          "changed": true,
+          "editor_called": true,
+          "grade": "pass"
+        },
+        {
+          "case": "latency-statistic",
+          "version": "corrected",
+          "issue_count": 0,
+          "revision": "The new scheduler cut median latency by 25% on this trace, while 99th percentile latency increased by 10%.",
+          "changed": false,
+          "editor_called": false,
+          "grade": "pass"
+        }
+      ]
+    }
+  },
+  "rereview": [
+    {
+      "case": "latency-statistic",
+      "version": "edited",
+      "error": "stage review failed: judgment contributions failed schema validation after one retry: [{\"type\":\"value_error\",\"loc\":[],\"msg\":\"Value error, C1: copy both the claim and its supporting observation from the manuscript\",\"input\":{\"items\":[{\"id\":\"C1\",\"claim\":\"The new scheduler cut median latency by 25% but increased 99th percentile latency by 10% on this trace.\",\"excerpt\":\"The old scheduler had median latency 20 ms and 99th percentile latency 80 ms. The new scheduler had median latency 15 ms and 99th percentile latency 88 ms.\",\"tests\":\"Experimental record\",\"comparator\":\"Old scheduler on the same fixed trace\",\"missing\":\"None\",\"severity\":\"major\",\"confidence\":0.95,\"revision\":null,\"claim_excerpt\":\"The new scheduler cut median latency by 25% but increased 99th percentile latency by 10% on this trace.\"}]},\"ctx\":{\"error\":\"C1: copy both the claim and its supporting observation from the manuscript\"},\"url\":\"https://errors.pydantic.dev/2.14/v/value_error\"}]"
+    },
+    {
+      "case": "machine-transfer",
+      "version": "placebo",
+      "revision": "The test accuracy of 82% therefore confirms our model works on machine identities absent from training.",
+      "tasks": 1,
+      "statuses": [
+        "revision_requested"
+      ]
+    },
+    {
+      "case": "ablation-control",
+      "version": "placebo",
+      "revision": "On the common split, adding the gate was solely responsible for all seven additional score points.",
+      "tasks": 1,
+      "statuses": [
+        "revision_requested"
+      ]
+    },
+    {
+      "case": "macro-average",
+      "version": "edited",
+      "revision": "Macro recall across the two sites was 50%.",
+      "tasks": 0,
+      "statuses": [
+        "no_revision_requested"
+      ]
+    },
+    {
+      "case": "macro-average",
+      "version": "placebo",
+      "revision": "After averaging recall equally over both sites, we achieved 90%.",
+      "tasks": 0,
+      "statuses": [
+        "no_revision_requested"
+      ]
+    },
+    {
+      "case": "machine-transfer",
+      "version": "edited",
+      "revision": "Our 82% accuracy demonstrates performance on held-out runs from the same machines.",
+      "tasks": 1,
+      "statuses": [
+        "revision_requested"
+      ]
+    },
+    {
+      "case": "latency-statistic",
+      "version": "placebo",
+      "revision": "Across this trace, latency at the median and at the 99th percentile each fell by one quarter with the new scheduler.",
+      "tasks": 1,
+      "statuses": [
+        "revision_requested"
+      ]
+    },
+    {
+      "case": "ablation-control",
+      "version": "edited",
+      "revision": "The gated encoder with an 80-step schedule outperformed the standard encoder with a 40-step schedule by seven points on the fixed split.",
+      "tasks": 1,
+      "statuses": [
+        "revision_requested"
+      ]
+    }
+  ],
+  "rereview_model_exchanges": 11,
+  "posthoc_compatibility": {
+    "scope": "The locked tables retain the original failure. A verbatim claim can also supply the claim span when a distinct support span resolves.",
+    "exact_request_replay": {
+      "review_inputs": 28,
+      "previously_completed_with_same_task_counts_and_statuses": 26,
+      "previously_failed_now_released": [
+        "verified/direction-corrected"
+      ],
+      "remaining_failure": [
+        "recheck/latency-statistic-edited"
+      ]
+    },
+    "live_rerun_of_previously_failed_choice_case": {
+      "tasks": 0,
+      "statuses": [
+        "no_revision_requested"
+      ]
+    }
+  }
+}

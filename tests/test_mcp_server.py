@@ -166,6 +166,7 @@ class ReviewLoopTests(unittest.TestCase):
             self.assertFalse(report["isError"])
             self.assertTrue(report["content"][0]["text"].startswith("# Review Report"))
             self.assertTrue(any(item["path"].endswith("review_package.json") for item in report["structuredContent"]["outputs"]))
+            self.assertTrue(any(item["role"] == "review.revision_feedback" for item in report["structuredContent"]["outputs"]))
 
 
 class MainPdfToolTests(unittest.TestCase):

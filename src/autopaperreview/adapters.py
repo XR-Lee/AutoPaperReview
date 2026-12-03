@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -27,6 +28,8 @@ from .models import (
     EvidenceRecord,
     FirstReadNote,
     LocalizedText,
+    ReviewClaim,
+    ReviewClaimKind,
     ReviewIssue,
     ReviewPackage,
     ReviewRoute,
@@ -180,11 +183,62 @@ def _first_read(
     )
 
 
+def _passage_evidence(text: str, excerpt: str, manuscript: Artifact, record_id: str) -> EvidenceRecord:
+    start = text.index(excerpt)
+    end = start + len(excerpt)
+    anchor = Anchor(
+        kind=AnchorKind.text_offset,
+        display=f"manuscript[{start}:{end}]",
+        artifact_sha256=manuscript.sha256,
+        encoding="utf-8",
+        start=start,
+        end=end,
+        excerpt=excerpt,
+    )
+    return EvidenceRecord(
+        id=record_id,
+        source_id="S1",
+        locator=anchor.display,
+        claim=excerpt,
+        excerpt=excerpt,
+        excerpt_hash=digest_excerpt(excerpt),
+        artifact_sha256=manuscript.sha256,
+        anchor=anchor,
+    )
+
+
+# Conservative English screening rules. Each finding quotes the statement that triggered it.
+_SPLIT = re.compile(
+    r"\b(?:random(?:ly)? (?:divided|split|partitioned) at (?:the )?image[ -]level|random image[ -]level split)\b",
+    re.I,
+)
+_SHARED_UNIT = re.compile(r"\b(?:one|single|same) (?:specimen|sample|sequence|subject|patient)\b", re.I)
+_NON_OBSERVED = re.compile(
+    r"\b(?:not|never|no|if|could|would|might|future|propos(?:e|ed)|previous|prior|instead of|rather than|avoid(?:ed)?)\b",
+    re.I,
+)
+_NO_INTERVAL = re.compile(
+    r"\b(?:no (?:[^.!?\n]{0,70}, )?confidence intervals?\b[^.!?\n]{0,85}\b(?:reported|provided|given)"
+    r"|(?:did not|didn't) (?:report|provide|give) (?:an? |any )?confidence intervals?"
+    r"|confidence intervals? (?:was|were) not (?:reported|provided|given))\b",
+    re.I,
+)
+_REAL_PARTITION = re.compile(
+    r"disjoint (?:partitions?|groups?|splits?)|group-disjoint"
+    r"|(?:specimen|sample|subject|patient|sequence)-level (?:split|holdout|partition)"
+    r"|whole (?:specimens?|samples?|subjects?|patients?|sequences?) (?:assigned|held out|separated|isolated)",
+    re.I,
+)
+
+
 class DeterministicManuscriptAdapter:
-    """Produce a schema-valid review from local manuscript text. No model call."""
+    """Screen explicit manuscript statements locally. Unmatched claims need substantive review."""
 
     def execute(self, request: ReviewRequest, scratch: Path) -> ReviewResult:
         text = request.source_text
+        excerpt = text.strip()[:240]
+        if not excerpt:
+            raise ValueError("manuscript contains no text to review")
         (scratch / "raw_review.json").write_text(
             '{"adapter":"deterministic-manuscript","model":null}\n',
             encoding="utf-8",
@@ -196,25 +250,8 @@ class DeterministicManuscriptAdapter:
             locator="manuscript",
             sha256=request.manuscript.sha256,
         )
-        excerpt = text.strip()[:240] or "empty manuscript"
-        evidence = EvidenceRecord(
-            id="E1",
-            source_id="S1",
-            locator="manuscript",
-            claim=excerpt,
-            excerpt=excerpt,
-            excerpt_hash=digest_excerpt(excerpt),
-            artifact_sha256=request.manuscript.sha256,
-            anchor=Anchor(
-                kind=AnchorKind.text_offset if excerpt in text else AnchorKind.display,
-                display="manuscript",
-                artifact_sha256=request.manuscript.sha256,
-                encoding="utf-8",
-                start=text.find(excerpt) if excerpt in text else None,
-                end=(text.find(excerpt) + len(excerpt)) if excerpt in text else None,
-                excerpt=excerpt,
-            ),
-        )
+        evidence = _passage_evidence(text, excerpt, request.manuscript, "E1")
+        records = [evidence]
         issues: list[ReviewIssue] = []
         lowered = text.lower()
         if "replace this file" in lowered or "synthetic manuscript placeholder" in lowered:
@@ -230,7 +267,10 @@ class DeterministicManuscriptAdapter:
                         "初始化模板仍包含占位稿件文本。",
                     ),
                     impact=_bilingual("No scientific claim can be evaluated.", "无法评估科学主张。"),
-                    required_action=_bilingual("Replace manuscript.txt with the document to review.", "用待审稿件替换 manuscript.txt。"),
+                    required_action=_bilingual(
+                        "Replace manuscript.txt with the document to review.",
+                        "用待审稿件替换 manuscript.txt。",
+                    ),
                     confidence=1.0,
                     route_ids=[route.id for route in request.routes[:1]],
                     source_ids=["S1"],
@@ -247,149 +287,117 @@ class DeterministicManuscriptAdapter:
                     ),
                 )
             )
-        if "image level" in lowered or "image-level" in lowered:
-            issues.append(
-                ReviewIssue(
-                    id="I001",
-                    severity=Severity.critical,
-                    category="evaluation validity",
-                    title=_bilingual(
-                        "The image-level split does not establish sequence independence",
-                        "图像级拆分没有建立序列独立性",
-                    ),
-                    location="Methods and Results",
-                    evidence=_bilingual(
-                        "Eight temporally related images from one specimen are randomly split into training and test images.",
-                        "来自同一试件的八张时间相关图像被随机拆分到训练集和测试集。",
-                    ),
-                    impact=_bilingual(
-                        "Near-duplicate temporal content can inflate the reported accuracy and cannot support generalization to unseen structures.",
-                        "时间上高度相似的内容可能抬高准确率，无法支持对未见结构的泛化结论。",
-                    ),
-                    required_action=_bilingual(
-                        "Use specimen- or sequence-level holdout and report results on a genuinely independent test set.",
-                        "采用试件级或序列级留出，并在真正独立的测试集上报告结果。",
-                    ),
-                    confidence=0.99,
-                    route_ids=[route.id for route in request.routes[:2]],
-                    source_ids=["S1"],
-                    evidence_ids=["E1"],
-                    anchor=evidence.anchor,
-                    first_read=_first_read(
-                        paper_said_en=(
-                            "The paper trains and tests on eight images taken over time from one specimen. "
-                            "Six images are randomly assigned to training and two to testing. The authors then "
-                            "treat high accuracy on those two images as evidence that the method will work on unseen structures."
-                        ),
-                        paper_said_zh=(
-                            "论文用同一试件在不同时间拍摄的八张图像做训练和测试：随机把六张分到训练集、两张分到测试集，"
-                            "再把这两张上的高准确率当作方法可用于未见结构的证据。"
-                        ),
-                        explanation_en=(
-                            "A first-time reader can easily read 'image-level split' as a normal train/test split. "
-                            "It is not. The eight images are temporally related and come from one specimen, so the "
-                            "test images are near-duplicates of the training images. Accuracy can look high even if "
-                            "the method cannot handle a new specimen. The generalization and deployment claims do "
-                            "not follow from this experiment."
-                        ),
-                        explanation_zh=(
-                            "第一次读稿的人很容易把「图像级拆分」理解成普通的训练/测试划分，但这里不是。"
-                            "八张图来自同一试件且时间相关，测试图几乎是训练图的近重复。即使方法不能处理新试件，"
-                            "准确率也可能显得很高。因此泛化和部署结论并不能由这个实验推出。"
-                        ),
-                        quote="Eight temporally related images from one specimen were randomly divided at image level.",
-                        intent=CommentIntent.issue,
-                        blocking=True,
-                    ),
+        passages = [part.strip() for part in re.split(r"(?<=[.!?])\s+|\n+", text) if part.strip()]
+        split = next(
+            (
+                p
+                for p in passages
+                if (
+                    _SPLIT.search(p)
+                    and _SHARED_UNIT.search(p)
+                    and not _NON_OBSERVED.search(p)
+                    and not _REAL_PARTITION.search(p)
                 )
+            ),
+            None,
+        )
+        interval = next((p for p in passages if _NO_INTERVAL.search(p)), None)
+        findings = [
+            (
+                split,
+                "I001",
+                "evaluation validity",
+                _bilingual("Check independence across the image-level split", "核对图像级划分两侧是否独立"),
+                _bilingual(
+                    "A first-time reader cannot infer performance on unseen groups from a within-group image split.",
+                    "同组图像间的划分不足以推断对未见组的表现。",
+                ),
+                _bilingual(
+                    "Identify the independent unit. Cite a group-disjoint evaluation or restrict the claim to the units tested.",
+                    "指出独立单元。引用按组隔离的评估，或将主张限定在已测试的单元内。",
+                ),
+                _bilingual(
+                    "Each generalization claim names the tested unit and cites a split at that unit.",
+                    "每项泛化主张都注明测试单元，并引用按该单元划分的评估。",
+                ),
+            ),
+            (
+                interval if not reporting_is_present(text, "confidence interval") else None,
+                "I002",
+                "statistics",
+                _bilingual("Clarify uncertainty for the reported estimate", "说明所报估计值的不确定性"),
+                _bilingual(
+                    "A first-time reader needs the uncertainty of an estimate to interpret its precision.",
+                    "读者需要了解估计的不确定性才能判断其精度。",
+                ),
+                _bilingual(
+                    "Report an appropriate uncertainty estimate if available, or state the limit on precision.",
+                    "如有适当的不确定性估计，请报告；否则说明精度方面的局限。",
+                ),
+                _bilingual(
+                    "The estimate has an uncertainty measure with its sampling unit, or an explicit qualification of precision.",
+                    "估计值附有不确定性度量和采样单元，或明确说明其精度局限。",
+                ),
+            ),
+        ]
+        for passage, issue_id, category, title, impact, action, check in findings:
+            if passage is None:
+                continue
+            record = _passage_evidence(text, passage, request.manuscript, f"E-{issue_id}")
+            records.append(record)
+            observation = _bilingual(
+                "The manuscript states the quoted protocol.", "稿件明确写出了所引的实验做法。"
             )
-        if "95%" in text and not reporting_is_present(text, "confidence interval"):
             issues.append(
                 ReviewIssue(
-                    id="I002",
-                    severity=Severity.major,
-                    category="statistics",
-                    title=_bilingual(
-                        "The deployment claim lacks uncertainty and repeated-run evidence",
-                        "部署结论缺少不确定性和重复运行证据",
-                    ),
-                    location="Results and Conclusion",
-                    evidence=_bilingual(
-                        "The manuscript reports one accuracy value without confidence intervals, repeated seeds, or an external test set.",
-                        "稿件只报告一个准确率，没有置信区间、多随机种子或外部测试集。",
-                    ),
-                    impact=_bilingual(
-                        "The magnitude and stability of the claimed performance are unknown.",
-                        "所声称性能的幅度和稳定性均不明确。",
-                    ),
-                    required_action=_bilingual(
-                        "Report repeated runs, uncertainty intervals, and an external or specimen-level test.",
-                        "报告重复运行、不确定性区间以及外部或试件级测试。",
-                    ),
-                    confidence=0.96,
-                    route_ids=[request.routes[0].id] if request.routes else [],
-                    source_ids=["S1"],
-                    evidence_ids=["E1"],
-                    anchor=evidence.anchor,
-                    first_read=_first_read(
-                        paper_said_en=(
-                            "The paper reports a single accuracy number (95%) on the two held-out images "
-                            "and concludes the method is ready for deployment."
-                        ),
-                        paper_said_zh="论文只在两张留出图像上报告了一个准确率（95%），并据此认为方法已可部署。",
-                        explanation_en=(
-                            "One number from one split does not show whether the result is stable. A first-time "
-                            "reader cannot tell if 95% would appear again with a different seed, a different pair "
-                            "of images, or a new specimen. Without repeated runs, an uncertainty interval, or an "
-                            "external test, the deployment claim cannot be checked."
-                        ),
-                        explanation_zh=(
-                            "一次划分得到的一个数字不能说明结果是否稳定。第一次读稿的人无法判断换一个随机种子、"
-                            "换两张图或换一个试件后是否仍是 95%。没有重复运行、不确定性区间或外部测试，部署结论无法核验。"
-                        ),
-                        quote="Accuracy was reported on the two held-out images.",
-                        intent=CommentIntent.issue,
-                        blocking=True,
-                    ),
-                )
-            )
-        if not issues:
-            issues.append(
-                ReviewIssue(
-                    id="I-open",
+                    id=issue_id,
                     severity=Severity.moderate,
-                    category="evaluation",
-                    title=_bilingual("No structured evaluation protocol was detected", "未检测到结构化评估协议"),
-                    location="manuscript",
-                    evidence=_bilingual(
-                        "Deterministic checks did not find a split, uncertainty, or placeholder marker.",
-                        "确定性检查没有发现数据拆分、不确定性或占位标记。",
-                    ),
-                    impact=_bilingual("The review is incomplete until a protocol is stated.", "在写明协议之前，审稿不完整。"),
-                    required_action=_bilingual("State the split, metric, and uncertainty protocol.", "写明拆分、指标和不确定性协议。"),
-                    confidence=0.4,
-                    route_ids=[request.routes[0].id] if request.routes else [],
+                    category=category,
+                    title=title,
+                    location=record.locator,
+                    evidence=observation,
+                    impact=impact,
+                    required_action=action,
+                    completion_check=check,
+                    confidence=0.7,
+                    route_ids=[r.id for r in request.routes[:1]],
                     source_ids=["S1"],
-                    evidence_ids=["E1"],
-                    anchor=evidence.anchor,
-                    first_read=_first_read(
-                        paper_said_en="The manuscript does not state a data split, a named metric protocol, or an uncertainty rule.",
-                        paper_said_zh="稿件没有写明数据拆分、具名指标协议或不确定性规则。",
-                        explanation_en="A first-time reader cannot tell what experiment was run or what number would count as success. Until those protocol sentences exist, later performance claims cannot be interpreted.",
-                        explanation_zh="第一次读稿的人无法判断做了什么实验、什么数字算成功。在写出这些协议句子之前，后续性能主张无法解释。",
-                        quote=excerpt,
+                    evidence_ids=[record.id],
+                    anchor=record.anchor,
+                    first_read=FirstReadNote(
+                        paper_said=observation,
+                        explanation=impact,
+                        quote=passage,
                         intent=CommentIntent.question,
-                        blocking=None,
+                        blocking=False,
                     ),
                 )
             )
+        comments = (
+            []
+            if issues
+            else [
+                ReviewClaim(
+                    id="screen-scope",
+                    kind=ReviewClaimKind.comment,
+                    evidence_ids=[evidence.id],
+                    source_ids=["S1"],
+                    text=_bilingual(
+                        "No configured deterministic check matched. The scientific claims still need review.",
+                        "未触发已配置的确定性检查，科学主张仍需评审。",
+                    ),
+                    metadata={"assessment": "not_assessed"},
+                )
+            ]
+        )
         package = ReviewPackage(
             project_id=request.project_id,
             manuscript=request.manuscript,
             routes=list(request.routes),
             sources=[source],
-            evidence=[evidence],
+            evidence=records,
             issues=issues,
+            claims=comments,
             metadata={"adapter": "deterministic-manuscript"},
         )
         package = _merge_literature(package, request.literature)
@@ -440,6 +448,10 @@ def unresolved_drop_excerpts(
         if locate_excerpt(excerpt, manuscript=source_text, manuscript_sha=manuscript_sha, snapshots=snapshots)
         is None
     ]
+    from .revision_feedback import no_change_audit
+
+    _supported, problems = no_change_audit(package, manuscript=source_text)
+    unresolved.extend(problems)
     return len(quoted), unresolved
 
 

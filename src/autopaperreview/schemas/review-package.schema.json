@@ -1360,6 +1360,17 @@
           "title": "Category",
           "type": "string"
         },
+        "completion_check": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalizedText"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "confidence": {
           "maximum": 1.0,
           "minimum": 0.0,

@@ -478,6 +478,7 @@ class ReviewIssue(StrictModel):
     evidence: LocalizedText
     impact: LocalizedText
     required_action: LocalizedText
+    completion_check: LocalizedText | None = None
     confidence: float = Field(ge=0.0, le=1.0)
     route_ids: list[str] = Field(default_factory=list)
     source_ids: list[str] = Field(default_factory=list)

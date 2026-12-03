@@ -7,8 +7,10 @@ from collections.abc import Sequence
 from pydantic import BaseModel, ConfigDict, Field
 
 from .figures import caption_inventory
+from .ledger import open_covering_contribution_issues
 from .models import OverallScoreMethod, ReviewIssue, ReviewPackage, RouteKind, Severity
 from .readability import first_read_gate_errors, is_major
+from .revision_feedback import supported_contributions
 from .rubrics import COEFFICIENT_SET, DIMENSION_BANDS
 from .visual import finding_matches_caption
 
@@ -44,26 +46,56 @@ def _is_major(issue: ReviewIssue) -> bool:
     return is_major(issue)
 
 
-def _uncovered_contributions(package: ReviewPackage) -> list[str]:
+def _uncovered_contributions(package: ReviewPackage, *, manuscript: str | None = None) -> list[str]:
     listed = [
         item for item in package.ledger_claims if item.metadata.get("kind") == "listed_contribution"
     ]
     if not listed:
         return []
-    blob = " ".join(
-        [
-            *[issue.location for issue in package.issues],
-            *[issue.evidence.primary for issue in package.issues],
-            *[issue.title.primary for issue in package.issues],
-        ]
-    ).lower()
-    missing: list[str] = []
-    for item in listed:
-        index = item.metadata.get("index")
-        markers = [item.id.lower(), f"contribution {index}", f"contribution ({index})"]
-        if not any(marker in blob for marker in markers):
-            missing.append(item.id)
-    return missing
+    reviewed = supported_contributions(package, manuscript=manuscript)
+    return [
+        item.id for item in listed
+        if item.id not in reviewed and not open_covering_contribution_issues(package, item)
+    ]
+
+
+def _historical_default_allows_zero_hits(package: ReviewPackage, params: ExportGateParams) -> bool:
+    """The pre-upgrade default template set min_issues=1 because screening always emitted I-open.
+
+    A zero-hit screen now records an abstention claim and no issues. Only that historical
+    default, with no tighter budget, treats the abstention as satisfying min_issues.
+    """
+    if params.min_issues != 1 or package.issues:
+        return False
+    if not (
+        params.require_ledger
+        and params.require_first_read_on_major
+        and params.require_quote_on_major
+    ):
+        return False
+    if any(
+        (
+            params.min_claims,
+            params.min_anchored_issues,
+            params.min_literature_snapshots,
+            params.min_novelty_assessments,
+            params.require_excerpt_on_snapshots,
+            params.require_literature_if_literature_route,
+            params.require_anchor_on_major,
+            params.min_figure_citations,
+            params.require_figures_if_visual_route,
+            params.require_contribution_coverage,
+            params.require_rubric_bands,
+            params.require_rating,
+            params.require_fatal_class_on_critical,
+            params.require_decision_relevant_on_major,
+            params.require_page_image_on_visual,
+            params.require_related_work_confirmation,
+            params.min_explanation_chars,
+        )
+    ):
+        return False
+    return any(note.metadata.get("assessment") == "not_assessed" for note in package.claims)
 
 
 def _cited_figures(package: ReviewPackage) -> set[str]:
@@ -86,9 +118,11 @@ def export_gate_errors(
     params: ExportGateParams,
     *,
     route_kinds: Sequence[RouteKind] = (),
+    manuscript: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
-    if len(package.issues) < params.min_issues:
+    min_issues = 0 if _historical_default_allows_zero_hits(package, params) else params.min_issues
+    if len(package.issues) < min_issues:
         errors.append(f"export gate requires at least {params.min_issues} issues")
     if len(package.claims) < params.min_claims:
         errors.append(f"export gate requires at least {params.min_claims} claims")
@@ -131,10 +165,10 @@ def export_gate_errors(
             f"found {sorted(cited_figures) or 'none'}"
         )
     if params.require_contribution_coverage:
-        missing_contrib = _uncovered_contributions(package)
+        missing_contrib = _uncovered_contributions(package, manuscript=manuscript)
         if missing_contrib:
             errors.append(
-                "export gate requires an issue covering each listed contribution; "
+                "export gate requires an issue or evidence-backed assessment for each listed contribution; "
                 f"missing: {missing_contrib}"
             )
     if params.require_rubric_bands:

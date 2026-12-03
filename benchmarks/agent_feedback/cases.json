@@ -1,0 +1,44 @@
+[
+  {
+    "id": "scope",
+    "record": "A finite puzzle consists of the four cards amber, lilac, rust and teal. Ribbon marks amber and lilac. Loop marks amber. Both were run once on every card. A mark is a successful solution. The claim concerns this table only.",
+    "original": "Ribbon solves every card in this puzzle.",
+    "corrected": "Ribbon solves two of the four cards in this puzzle.",
+    "distractors": ["Ribbon solves three of the four cards in this puzzle.", "Ribbon and Loop solve the same set of cards."]
+  },
+  {
+    "id": "direction",
+    "record": "We counted the ticks needed to finish the single fixed stencil. Lower is better. Under identical conditions the full enumeration gives Sprig 13 ticks and Slate 9 ticks. This is an exact count.",
+    "original": "Sprig takes four fewer ticks than Slate on the fixed stencil.",
+    "corrected": "Sprig takes four more ticks than Slate on the fixed stencil.",
+    "distractors": ["Sprig takes nine more ticks than Slate on the fixed stencil.", "Sprig and Slate take the same number of ticks on this stencil."]
+  },
+  {
+    "id": "denominator",
+    "record": "There are exactly three bins. The first holds six tokens, all blue. The second and third each hold one gold token. We define the bin score as the fraction of bins containing any blue token. The inventory is exhaustive.",
+    "original": "The bin score is three quarters.",
+    "corrected": "The bin score is one third.",
+    "distractors": ["The bin score is two thirds.", "The bin score is one quarter."]
+  },
+  {
+    "id": "attribution",
+    "record": "A complete two-row lookup lists the only tested settings. With both the bell and the flag disabled, the count is six. With both enabled, the count is nine. The lookup has no individual-switch observations. All other settings were held fixed.",
+    "original": "Enabling the bell alone increases the observed count by three.",
+    "corrected": "Enabling the bell and flag together increases the observed count by three in the lookup.",
+    "distractors": ["Enabling the flag alone increases the observed count by three.", "Enabling both switches doubles the observed count in the lookup."]
+  },
+  {
+    "id": "tradeoff",
+    "record": "An exhaustive run on the fixed tile gave Oak a cost of 7 beads and a length of 5 rods. Pine used 9 beads and 4 rods. Smaller is better on both measures. There are no other tiles in the stated comparison.",
+    "original": "Oak improves both cost and length over Pine on the fixed tile.",
+    "corrected": "Oak uses fewer beads but more rods than Pine on the fixed tile.",
+    "distractors": ["Oak uses fewer beads than Pine and their lengths are equal.", "Oak uses fewer rods but more beads than Pine on the fixed tile."]
+  },
+  {
+    "id": "quantifier",
+    "record": "We tabulated the exact payouts on three named boards. Against the same reference, Finch gains 4 chips on Moss, loses 1 chip on Chalk and breaks even on Coral. Each board has equal weight. These three boards are the full population under discussion.",
+    "original": "Finch gains chips on each of the three boards.",
+    "corrected": "Finch gains one chip per board on average across the three boards.",
+    "distractors": ["Finch loses one chip per board on average across the three boards.", "Finch gains chips on two of the three boards."]
+  }
+]
