@@ -1774,12 +1774,24 @@ def run_model(
             awaiting.append(handoff_id)
             continue
         if not outcome.get("parsed"):
+            message = str(outcome.get("error") or "parse failed")
             errors.append(
                 {
-                    "error": str(outcome.get("error") or "parse failed"),
+                    "error": message,
                     "handoff_id": handoff_id,
                     "paper_id": paper.paper_id,
                 }
+            )
+            _write_json(
+                parsed / f"{handoff_id}.json",
+                {
+                    "error": message,
+                    "handoff_id": handoff_id,
+                    "model_id": label,
+                    "paper_id": paper.paper_id,
+                    "reason": "parse_failed",
+                    "status": "error",
+                },
             )
             continue
         verdict = outcome["verdict"]
@@ -1890,7 +1902,7 @@ def _rows_for_model(
     years = years or {}
     rows = []
     for row in parsed_rows:
-        if row.get("status") == "skipped":
+        if row.get("status") in {"skipped", "error"}:
             continue
         tier = labels.get(str(row["paper_id"]))
         if tier not in TIER_RANK:
@@ -2504,8 +2516,12 @@ def write_report(
         joined[model_id] = usable
         metrics = model_metrics(usable, resamples=resamples, seed=seed)
         skipped = [row for row in rows if row.get("status") == "skipped"]
+        eval_errors = [row for row in rows if row.get("status") == "error"]
         metrics["skipped"] = len(skipped)
         metrics["skipped_by_reason"] = dict(Counter(str(row.get("reason") or "unknown") for row in skipped))
+        metrics["error_count"] = len(eval_errors)
+        population = metrics["n"] + metrics["error_count"]
+        metrics["error_rate"] = (metrics["error_count"] / population) if population else 0.0
         metrics["extended"] = extended_metrics(usable, resamples=resamples, seed=seed)
         metrics["recognition"] = split_by_recognition(usable, resamples=resamples, seed=seed)
         per_model[model_id] = {
@@ -2566,21 +2582,26 @@ def write_report(
         "## Per model",
         "",
         "Skipped manuscripts are counted separately and excluded from scoring and analysis CSV rows.",
+        "Parse errors are manuscripts with no usable score. They leave n. "
+        "The error rate is error_count / (n + error_count). "
+        "A paper with at least one parsed repeat stays in n.",
         "",
-        "| model | backend | mode | n | skipped (leak_failed) | spearman | oral vs poster | highlight vs poster | oral vs highlight | spread stdev | clustered |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| model | backend | mode | n | skipped (leak_failed) | errors | error rate | spearman | oral vs poster | highlight vs poster | oral vs highlight | spread stdev | clustered |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for model_id, body in per_model.items():
         metrics = body["metrics"]
         manifest = body["manifest"]
         spread = metrics["spread"]
         lines.append(
-            "| {model} | {backend} | {mode} | {n} | {skipped} | {spearman} | {oral} | {highlight} | {talk} | {stdev} | {clustered} |".format(
+            "| {model} | {backend} | {mode} | {n} | {skipped} | {errors} | {error_rate} | {spearman} | {oral} | {highlight} | {talk} | {stdev} | {clustered} |".format(
                 model=model_id,
                 backend=manifest.get("backend"),
                 mode=manifest.get("holistic_mode"),
                 n=metrics["n"],
                 skipped=metrics["skipped_by_reason"].get("leak_failed", 0),
+                errors=metrics.get("error_count", 0),
+                error_rate=f"{float(metrics.get('error_rate') or 0.0):.4f}",
                 spearman=_format_interval(metrics["spearman"]),
                 oral=_format_interval(metrics["pairwise_auc"]["oral_vs_poster"]),
                 highlight=_format_interval(metrics["pairwise_auc"]["highlight_vs_poster"]),

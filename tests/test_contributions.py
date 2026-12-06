@@ -199,6 +199,37 @@ class ContributionLedgerTests(unittest.TestCase):
         self.assertIn("测了：表 1", listed)
         self.assertNotIn(PENDING_CONTRIBUTION_RISK_EN, listed.split("`C2`")[0])
 
+    def test_rejected_covering_issue_does_not_mark_the_contribution_checked(self) -> None:
+        claims = build_ledger_claims(PAREN_MANUSCRIPT, manuscript_sha256="a" * 64)
+        rejected = make_issue(
+            id="I-old",
+            location="Contribution 1; Table 1",
+            title=localized("Contribution 1 is not isolated"),
+            route_ids=["M7"],
+            category="contribution_audit",
+            decision="rejected",
+        )
+        open_issue = make_issue(
+            id="I-open",
+            location="Contribution 1; Table 1",
+            title=localized("Contribution 1 still needs a comparator"),
+            category="evaluation",
+        )
+        rejected_only = ReviewPackage(
+            project_id="contrib-closed",
+            manuscript=make_artifact(),
+            routes=[ReviewRoute(id="M7", name="contribution audit", kind=RouteKind.prompt)],
+            ledger_claims=claims,
+            issues=[rejected],
+        )
+        untouched = apply_contribution_audits(rejected_only)
+        self.assertNotEqual(untouched.ledger_claims[0].metadata.get("audit"), "checked")
+        self.assertEqual(untouched.ledger_claims[0].risk.primary, PENDING_CONTRIBUTION_RISK_EN)
+        both = rejected_only.model_copy(update={"issues": [rejected, open_issue]})
+        filled = apply_contribution_audits(both)
+        self.assertEqual(filled.ledger_claims[0].metadata.get("audit"), "checked")
+        self.assertEqual(filled.ledger_claims[0].metadata.get("audit_issue_id"), "I-open")
+
     def test_report_renders_listed_contributions_section(self) -> None:
         claims = build_ledger_claims(PAREN_MANUSCRIPT, manuscript_sha256="a" * 64)
         package = ReviewPackage(

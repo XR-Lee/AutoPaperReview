@@ -1,6 +1,6 @@
 """Author-facing projection of one released review. All decisions are manuscript-version specific."""
 
-from .ledger import covering_contribution_issues
+from .ledger import open_covering_contribution_issues
 from .models import AnchorKind, ReviewClaimKind, ReviewDecision, ReviewPackage
 from .readability import issue_blocking, issue_intent, issue_quote
 from .reporting import sort_issues
@@ -176,10 +176,12 @@ def revision_feedback(package: ReviewPackage, *, manuscript: str | None = None) 
     for item in package.ledger_claims:
         if item.metadata.get("kind") != "listed_contribution":
             continue
-        issue_ids = [i.id for i in covering_contribution_issues(package, item) if i.id in task_ids]
+        issue_ids = [i.id for i in open_covering_contribution_issues(package, item) if i.id in task_ids]
         status = "needs_review"
         if issue_ids:
             status = "revision_requested"
+        elif item.metadata.get("verification") == "unverified":
+            status = "unverified"
         elif item.id in supported:
             status = "no_revision_requested"
         assessments.append(

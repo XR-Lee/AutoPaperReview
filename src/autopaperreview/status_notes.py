@@ -108,7 +108,15 @@ STATUS_NOTES: dict[str, StatusNote] = {
         "Evidence and matched-setting comparator not checked.",
         "文中证据与对照未核。",
     ),
+    "unverified": StatusNote(
+        "unverified",
+        "未核验",
+        "Excerpt was not found in the manuscript; not a verified finding.",
+        "摘录未在稿件中找到，不作为已核验发现。",
+    ),
 }
+
+UNVERIFIED_FINDING_EN = STATUS_NOTES["unverified"].legend_en
 
 _EXACT_EN: dict[str, str] = {
     "Fixture or placeholder identifier; not treated as a resolved publication.": "fixture",
@@ -126,6 +134,7 @@ _EXACT_EN: dict[str, str] = {
         "Listed contribution: in-paper evidence and a matched-setting "
         "comparator have not been checked for this item."
     ): "unchecked",
+    UNVERIFIED_FINDING_EN: "unverified",
 }
 
 _METADATA_ALIASES = {
@@ -154,6 +163,7 @@ _METADATA_ALIASES = {
     "novelty_supported": "distinct",
     "unchecked": "unchecked",
     "unchecked_contribution": "unchecked",
+    "unverified": "unverified",
 }
 
 

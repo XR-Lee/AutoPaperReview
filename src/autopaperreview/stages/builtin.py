@@ -1113,8 +1113,11 @@ class ReportParams(ParamsModel):
 
 class ReportStage(StageHandler):
     type_name = "report"
-    version = "15"
+    version = "16"
     params_model = ReportParams
+    # The export gate and revision packet read the manuscript, so a manuscript
+    # edit must miss this cache even when the upstream package hash is unchanged.
+    reads_source = True
 
     def signature_material(self, context: StageContext) -> dict[str, Any]:
         from ..pdf_annotate import pymupdf_available

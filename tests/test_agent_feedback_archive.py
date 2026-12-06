@@ -26,9 +26,11 @@ class ArchivedPilotTests(unittest.TestCase):
             (ROOT / "benchmarks/agent_feedback/results.json").read_text(encoding="utf-8")
         )
         summary = ARCHIVE.paired_choice(results)
-        self.assertEqual(summary["n"], 12)
-        self.assertEqual((summary["ties"], summary["improved"], summary["worse"]), (8, 3, 1))
-        self.assertEqual(summary["mcnemar_exact_two_sided"], 0.625)
+        self.assertEqual(summary["n"], 11)
+        self.assertEqual((summary["ties"], summary["improved"], summary["worse"]), (8, 3, 0))
+        self.assertEqual(summary["error_count"], 1)
+        self.assertAlmostEqual(summary["error_rate"], 1 / 12)
+        self.assertEqual(summary["mcnemar_exact_two_sided"], 0.25)
         low, high = summary["paired_wald_95"]
         self.assertLess(low, 0)
         self.assertGreater(high, 0)
@@ -42,15 +44,54 @@ class ArchivedPilotTests(unittest.TestCase):
         self.assertTrue(SCREEN.comparison_failed([mismatch]))
         self.assertTrue(SCREEN.comparison_failed([{"expected": [], "actual": [], "literal_quotes": 1}]))
 
-    def test_eval_errors_stay_in_the_denominator(self):
-        choice = {}
+    def test_eval_errors_leave_the_denominator(self):
+        choice = {"correct": False}
         RUN.record_failure(choice, choice=True)
-        self.assertEqual(choice["correct"], False)
-        self.assertTrue(choice["counts_in_denominator"])
-        free = {}
+        self.assertNotIn("correct", choice)
+        self.assertFalse(choice["counts_in_denominator"])
+        self.assertTrue(choice["eval_error"])
+        free = {"grade": "unevaluated"}
         RUN.record_failure(free, choice=False)
-        self.assertEqual(free["grade"], "unevaluated")
-        self.assertTrue(free["counts_in_denominator"])
+        self.assertNotIn("grade", free)
+        self.assertFalse(free["counts_in_denominator"])
+        wrong = ARCHIVE.paired_choice(
+            {
+                "choice": {
+                    "baseline": {
+                        "trials": [
+                            {"case": "toy", "version": "original", "revision": "kept", "correct": False}
+                        ]
+                    },
+                    "disjoint_evidence_and_dispatch": {
+                        "trials": [
+                            {"case": "toy", "version": "original", "revision": "edited", "correct": True}
+                        ]
+                    },
+                }
+            }
+        )
+        self.assertEqual(wrong["n"], 1)
+        self.assertEqual(wrong["error_count"], 0)
+        self.assertEqual(wrong["improved"], 1)
+        failed = ARCHIVE.paired_choice(
+            {
+                "choice": {
+                    "baseline": {
+                        "trials": [
+                            {"case": "toy", "version": "original", "revision": "kept", "correct": True}
+                        ]
+                    },
+                    "disjoint_evidence_and_dispatch": {
+                        "trials": [
+                            {"case": "toy", "version": "original", "revision": None, "correct": None}
+                        ]
+                    },
+                }
+            }
+        )
+        self.assertEqual(failed["n"], 0)
+        self.assertEqual(failed["error_count"], 1)
+        self.assertEqual(failed["error_rate"], 1.0)
 
 
 if __name__ == "__main__":

@@ -634,5 +634,92 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(rebuttal_rows[0]["final_mean"], 6.0)
 
 
+class StaleScoreTests(unittest.TestCase):
+    def test_rerun_failure_drops_the_stale_score_from_the_summary(self) -> None:
+        from unittest import mock
+
+        from autopaperreview.pipeline import PipelineError
+        from autopaperreview.public_calibration import (
+            calibration_eval_errors,
+            collect_rows,
+            render_report,
+        )
+
+        def write_paper(cache: Path, forum_id: str, *, state: str, our_bin: int) -> Path:
+            paper = cache / "papers" / forum_id
+            project = paper / "project"
+            project.mkdir(parents=True)
+            (paper / "manuscript.txt").write_text(
+                "Synthetic calibration note.\n\nA fixture paragraph.\n", encoding="utf-8"
+            )
+            (paper / "status.json").write_text(
+                json.dumps({"forum_id": forum_id, "state": state, "title": "Synthetic note"}),
+                encoding="utf-8",
+            )
+            (project / "judgment.json").write_text("{}\n", encoding="utf-8")
+            (project / "our_score.json").write_text(
+                json.dumps(
+                    {
+                        "project_id": "pub-" + forum_id,
+                        "forum_id": forum_id,
+                        "title": "Synthetic note",
+                        "our_bin": our_bin,
+                        "cap_ids": [],
+                        "pdf_source": "fixture",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            held = paper / "heldout"
+            held.mkdir()
+            (held / "human.json").write_text(
+                json.dumps({"decision": "accept", "ratings": [6, 8]}), encoding="utf-8"
+            )
+            return project
+
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "cache"
+            failed = write_paper(cache, "SYN-ERR", state="scored", our_bin=3)
+            write_paper(cache, "SYN-OK", state="scored", our_bin=6)
+
+            def boom(*_args, **_kwargs):
+                raise PipelineError("synthetic rerun failed")
+
+            with mock.patch("autopaperreview.public_calibration.run_pipeline", side_effect=boom):
+                result = run_cache(cache, mode="agent", only_ids={"SYN-ERR"})
+            self.assertEqual(result["scored"], [])
+            self.assertEqual(result["errors"][0]["forum_id"], "SYN-ERR")
+            self.assertFalse((failed / "our_score.json").is_file())
+            status = json.loads((failed.parent / "status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["state"], "error")
+            (failed / "our_score.json").write_text(
+                json.dumps(
+                    {
+                        "project_id": "pub-SYN-ERR",
+                        "forum_id": "SYN-ERR",
+                        "title": "Synthetic note",
+                        "our_bin": 3,
+                        "cap_ids": [],
+                        "pdf_source": "fixture",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rows = collect_rows(cache)
+            self.assertEqual([row.forum_id for row in rows], ["SYN-OK"])
+            self.assertEqual(calibration_eval_errors(cache), 1)
+            report = cache / "calibration_report.md"
+            metrics = write_report(cache, report)
+            self.assertEqual(metrics["n"], 1)
+            self.assertEqual(metrics["error_count"], 1)
+            self.assertAlmostEqual(metrics["error_rate"], 0.5)
+            text = report.read_text(encoding="utf-8")
+            self.assertIn("Eval errors", text)
+            self.assertIn("Eval error rate", text)
+            self.assertNotIn("SYN-ERR", text)
+            rendered = render_report(rows, summarize(rows))
+            self.assertIn("| Eval errors | 0 |", rendered)
+
+
 if __name__ == "__main__":
     unittest.main()

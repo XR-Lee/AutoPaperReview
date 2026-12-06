@@ -4,7 +4,7 @@ import argparse
 import random
 from pathlib import Path
 
-from run import endpoint_kind, read_json, review, write_json
+from run import endpoint_kind, read_json, record_failure, review, write_json
 
 
 def main():
@@ -44,7 +44,7 @@ def main():
             )
         except (OSError, ValueError, RuntimeError, LookupError) as exc:
             row["error"] = str(exc)
-            row["counts_in_denominator"] = True
+            record_failure(row, choice=False)
             row["incomplete"] = True
         results.append(row)
         write_json(args.output / "trials.json", results)

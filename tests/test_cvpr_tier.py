@@ -827,3 +827,56 @@ class CliTests(unittest.TestCase):
                 )
             self.assertEqual(missing, 2)
             self.assertIn("command template", stderr.getvalue())
+
+
+class ParseErrorReportTests(unittest.TestCase):
+    def test_parse_error_is_outside_n_and_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "cache"
+            parsed = cache / "runs" / "local-model" / "parsed"
+            parsed.mkdir(parents=True)
+            (cache / "heldout").mkdir()
+            (cache / "heldout" / "tiers.json").write_text(
+                json.dumps({"papers": {"syn-poster": "poster", "syn-oral": "oral", "syn-gap": "poster"}}),
+                encoding="utf-8",
+            )
+            (cache / "runs" / "local-model" / "manifest.json").write_text(
+                json.dumps(
+                    {"model_id": "local-model", "backend": "command", "holistic_mode": "mean"}
+                ),
+                encoding="utf-8",
+            )
+            (parsed / "a.json").write_text(
+                json.dumps(
+                    {"paper_id": "syn-poster", "score": 3.0, "predicted_tier": "poster"}
+                ),
+                encoding="utf-8",
+            )
+            (parsed / "b.json").write_text(
+                json.dumps({"paper_id": "syn-oral", "score": 8.0, "predicted_tier": "oral"}),
+                encoding="utf-8",
+            )
+            (parsed / "c.json").write_text(
+                json.dumps(
+                    {
+                        "paper_id": "syn-gap",
+                        "status": "error",
+                        "reason": "parse_failed",
+                        "error": "not json",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            output = cache / "report.md"
+            payload = write_report(cache, output, resamples=8, seed=1)
+            metrics = payload["models"]["local-model"]["metrics"]
+            self.assertEqual(metrics["n"], 2)
+            self.assertEqual(metrics["error_count"], 1)
+            self.assertAlmostEqual(metrics["error_rate"], 1 / 3)
+            text = output.read_text(encoding="utf-8")
+            self.assertIn("skipped (leak_failed)", text)
+            self.assertIn("error rate", text)
+            self.assertIn("| 2 |", text)
+            csv_text = output.with_suffix(".analysis.csv").read_text(encoding="utf-8")
+            self.assertIn("syn-poster", csv_text)
+            self.assertNotIn("syn-gap", csv_text)

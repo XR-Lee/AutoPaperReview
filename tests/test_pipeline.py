@@ -7,11 +7,22 @@ import unittest
 from pathlib import Path
 
 from autopaperreview.hashing import hash_json, sha256_file
+from autopaperreview.handoff import run_status
 from autopaperreview.model_exec import _source_span
-from autopaperreview.models import ReviewPackage, StageStatus
+from autopaperreview.models import (
+    Anchor,
+    AnchorKind,
+    EvidenceRecord,
+    LedgerClaim,
+    ReviewClaim,
+    ReviewClaimKind,
+    ReviewPackage,
+    SourceRecord,
+    StageStatus,
+)
 from autopaperreview.pipeline import PipelineError, run_pipeline
 
-from tests.support import legacy_issue
+from tests.support import legacy_issue, localized, make_artifact
 
 
 class PipelineIntegrationTests(unittest.TestCase):
@@ -321,6 +332,115 @@ class PipelineIntegrationTests(unittest.TestCase):
 
             self.assertFalse((workspace / "network-ran.txt").exists())
             self.assertFalse((workspace / ".runs").exists())
+
+    def test_report_cache_misses_when_the_manuscript_changes(self) -> None:
+        claim = "The toy counter lists one synthetic contribution."
+        support = "The fixture log records four placeholder ticks."
+        manuscript = f"{claim}\n{support}\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            (workspace / "manuscript.txt").write_text(manuscript, encoding="utf-8")
+            sha = "a" * 64
+            start = manuscript.index(support)
+            evidence = EvidenceRecord(
+                id="E1",
+                source_id="S1",
+                locator=f"manuscript[{start}:{start + len(support)}]",
+                claim=support,
+                excerpt=support,
+                artifact_sha256=sha,
+                anchor=Anchor(
+                    kind=AnchorKind.text_offset,
+                    display=f"manuscript[{start}:{start + len(support)}]",
+                    artifact_sha256=sha,
+                    encoding="utf-8",
+                    start=start,
+                    end=start + len(support),
+                    excerpt=support,
+                ),
+            )
+            package = ReviewPackage(
+                project_id="cache-manuscript",
+                manuscript=make_artifact(sha256=sha),
+                sources=[SourceRecord(id="S1", kind="manuscript", title="Manuscript", locator="manuscript")],
+                evidence=[evidence],
+                claims=[
+                    ReviewClaim(
+                        id="review-C1",
+                        kind=ReviewClaimKind.comment,
+                        text=localized(f"No revision requested for this claim. {claim}"),
+                        evidence_ids=["E1"],
+                        source_ids=["S1"],
+                        metadata={"contribution_id": "C1", "revision_requested": False},
+                    )
+                ],
+                ledger_claims=[
+                    LedgerClaim(
+                        id="C1",
+                        claim=localized(claim),
+                        in_paper_evidence_ids=["E1"],
+                        metadata={
+                            "kind": "listed_contribution",
+                            "claim_excerpt": claim,
+                            "revision_requested": False,
+                        },
+                    )
+                ],
+            )
+            (workspace / "fixed_package.json").write_text(
+                package.model_dump_json(indent=2) + "\n", encoding="utf-8"
+            )
+            (workspace / "copy_package.py").write_text(
+                "import shutil\nimport sys\nshutil.copyfile(sys.argv[1], sys.argv[2])\n",
+                encoding="utf-8",
+            )
+            config_path = workspace / "review.toml"
+            config_path.write_text(
+                textwrap.dedent(
+                    """
+                    schema_version = 1
+
+                    [project]
+                    id = "cache-manuscript"
+                    title = "Report cache"
+                    source = "manuscript.txt"
+                    run_root = ".runs"
+                    network_policy = "deny"
+
+                    [[stages]]
+                    id = "pack"
+                    type = "command"
+                    [stages.params]
+                    command = ["python3", "copy_package.py", "fixed_package.json", "{stage_dir}/package.json"]
+                    outputs = ["package.json"]
+
+                    [[stages]]
+                    id = "report"
+                    type = "report"
+                    depends_on = ["pack"]
+                    [stages.params]
+                    require_contribution_coverage = true
+                    """
+                ).strip()
+                + "\n",
+                encoding="utf-8",
+            )
+            first = run_pipeline(config_path)
+            self.assertEqual(first.stage("report").status, StageStatus.success)
+            self.assertEqual(run_status(config_path)["state"], "complete")
+            (workspace / "manuscript.txt").write_text(
+                "The second synthetic note does not repeat the earlier sentences.\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(PipelineError):
+                run_pipeline(config_path)
+            status = run_status(config_path)
+            self.assertEqual(status["state"], "failed")
+            stages = {item["id"]: item for item in status["stages"]}
+            self.assertEqual(stages["pack"]["status"], "skipped")
+            self.assertEqual(stages["report"]["status"], "failed")
+            self.assertEqual(stages["report"]["attempt"], 2)
+            self.assertEqual(status["outputs"], [])
 
     def test_prompt_packet_enforces_route_manuscript_access(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

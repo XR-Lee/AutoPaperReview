@@ -30,6 +30,7 @@ from autopaperreview.cvpr_metrics import (
 from autopaperreview.cvpr_probe import (
     assemble_batch,
     build_arxiv_query,
+    decop_accuracy,
     fetch_negative_controls,
     make_decop_questions,
     parse_arxiv_atom,
@@ -231,6 +232,36 @@ class ScoringTests(unittest.TestCase):
         weak["decop_correct"] = 2
         weak["decop_accuracy"] = 0.5
         self.assertFalse(recognise_paper([weak])["recognised"])
+        self.assertEqual(decop["decop_error_count"], 0)
+        self.assertEqual(decop["decop_total"], 4)
+
+    def test_unparseable_decop_choice_leaves_the_accuracy_denominator(self) -> None:
+        scored = decop_accuracy(["A", "", "C", "nope"], ["A", "B", "C", "D"])
+        self.assertEqual(scored["correct"], 2)
+        self.assertEqual(scored["error_count"], 2)
+        self.assertEqual(scored["scored"], 2)
+        self.assertEqual(scored["total"], 4)
+        self.assertEqual(scored["accuracy"], 1.0)
+        self.assertEqual(scored["error_rate"], 0.5)
+        row = score_item(
+            "P-D",
+            {"choices": ["A", "", "C", "nope"]},
+            {"decop_answers": ["A", "B", "C", "D"], "title": "", "surnames": [], "venue": "", "year": None},
+        )
+        self.assertEqual(row["decop_error_count"], 2)
+        self.assertEqual(row["decop_accuracy"], 1.0)
+        self.assertEqual(row["decop_total"], 4)
+        wrong = decop_accuracy(["B", "B", "C", "D"], ["A", "B", "C", "D"])
+        self.assertEqual(wrong["correct"], 3)
+        self.assertEqual(wrong["error_count"], 0)
+        self.assertAlmostEqual(wrong["accuracy"], 0.75)
+        blank = score_item(
+            "P-D",
+            {"choices": ["A", "A", "A", ""]},
+            {"decop_answers": ["A", "A", "A", "A"], "title": "", "surnames": [], "venue": "", "year": None},
+        )
+        self.assertEqual(blank["decop_correct"], 3)
+        self.assertTrue(recognise_paper([blank])["recognised"])
 
     def test_batch_hides_kind_and_catalog_id(self) -> None:
         targets = [

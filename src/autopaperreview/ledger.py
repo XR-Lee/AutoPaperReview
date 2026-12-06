@@ -11,10 +11,10 @@ from .models import (
     AgendaQuestion,
     Anchor,
     AnchorKind,
+    CLOSED_REVIEW_DECISIONS,
     LedgerClaim,
     LocalizedText,
     QueryPerspective,
-    ReviewDecision,
     ReviewPackage,
 )
 
@@ -51,11 +51,14 @@ def _contribution_markers(claim: LedgerClaim) -> list[str]:
 
 def open_covering_contribution_issues(package: ReviewPackage, claim: LedgerClaim) -> list:
     """Covering issues the author task and the coverage gate both still treat as open."""
-    closed = {ReviewDecision.rejected, ReviewDecision.superseded}
-    return [issue for issue in covering_contribution_issues(package, claim) if issue.decision not in closed]
+    return _contribution_hits(package, claim, open_only=True)
 
 
 def covering_contribution_issues(package: ReviewPackage, claim: LedgerClaim) -> list:
+    return _contribution_hits(package, claim, open_only=False)
+
+
+def _contribution_hits(package: ReviewPackage, claim: LedgerClaim, *, open_only: bool) -> list:
     markers = _contribution_markers(claim)
     # ASCII boundaries keep C1 out of C10 and still match an id beside Chinese text.
     pattern = re.compile(
@@ -63,6 +66,8 @@ def covering_contribution_issues(package: ReviewPackage, claim: LedgerClaim) -> 
     )
     hits = []
     for issue in package.issues:
+        if open_only and issue.decision in CLOSED_REVIEW_DECISIONS:
+            continue
         explicit = issue.metadata.get("contribution_id")
         if explicit:
             if explicit == claim.id:
@@ -94,7 +99,7 @@ def apply_contribution_audits(package: ReviewPackage) -> ReviewPackage:
         if claim.metadata.get("kind") != "listed_contribution":
             updated.append(claim)
             continue
-        issues = covering_contribution_issues(package, claim)
+        issues = open_covering_contribution_issues(package, claim)
         if not issues:
             updated.append(claim)
             continue

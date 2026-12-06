@@ -143,14 +143,41 @@ def make_decop_questions(verbatim: str, paraphrases: list[str], *, seed: int) ->
 
 
 def decop_accuracy(choices: list[str], answers: list[str]) -> dict[str, Any]:
+    """Accuracy over parsed A–D choices. A blank or other letter is an eval error.
+
+    ``total`` stays the question count so recognition still sees a 4-item quiz.
+    ``accuracy`` divides by the parsed choices only.
+    """
     if not answers:
-        return {"accuracy": None, "correct": 0, "total": 0}
+        return {
+            "accuracy": None,
+            "correct": 0,
+            "total": 0,
+            "scored": 0,
+            "error_count": 0,
+            "error_rate": 0.0,
+        }
     correct = 0
-    for choice, answer in zip(choices, answers, strict=False):
-        if str(choice).strip().upper()[:1] == str(answer).strip().upper()[:1]:
+    scored = 0
+    errors = 0
+    for index, answer in enumerate(answers):
+        choice = choices[index] if index < len(choices) else ""
+        letter = str(choice).strip().upper()[:1]
+        if letter not in {"A", "B", "C", "D"}:
+            errors += 1
+            continue
+        scored += 1
+        if letter == str(answer).strip().upper()[:1]:
             correct += 1
     total = len(answers)
-    return {"accuracy": correct / total, "correct": correct, "total": total}
+    return {
+        "accuracy": None if scored == 0 else correct / scored,
+        "correct": correct,
+        "total": total,
+        "scored": scored,
+        "error_count": errors,
+        "error_rate": (errors / total) if total else 0.0,
+    }
 
 
 def score_item(template: str, parsed: dict[str, Any], gold: dict[str, Any]) -> dict[str, Any]:
@@ -165,12 +192,18 @@ def score_item(template: str, parsed: dict[str, Any], gold: dict[str, Any]) -> d
     )
     answers = list(gold.get("decop_answers") or [])
     choices = _choice_list(parsed.get("choices"))
-    decop = decop_accuracy(choices, answers) if template == "P-D" else {"accuracy": None, "correct": 0, "total": 0}
+    decop = (
+        decop_accuracy(choices, answers)
+        if template == "P-D"
+        else {"accuracy": None, "correct": 0, "total": 0, "error_count": 0, "error_rate": 0.0}
+    )
     return {
         "author_hit": bool(authors["hit"]) if template in {"P-A", "P-T"} else False,
         "author_score": authors["score"] if template in {"P-A", "P-T"} else None,
         "decop_accuracy": decop["accuracy"],
         "decop_correct": decop["correct"] if template == "P-D" else None,
+        "decop_error_count": decop["error_count"] if template == "P-D" else None,
+        "decop_error_rate": decop["error_rate"] if template == "P-D" else None,
         "decop_total": decop["total"] if template == "P-D" else None,
         "template": template,
         "tier_qa": tier_qa(parsed.get("tier")),
@@ -1745,7 +1778,13 @@ def _choice_list(value: object) -> list[str]:
     if isinstance(value, str):
         return [letter for letter in value.upper() if letter in "ABCD"]
     if isinstance(value, list):
-        return [str(item).strip().upper()[:1] for item in value if str(item).strip()]
+        # Keep a blank in place so a missing choice is an error at that question,
+        # not a shift of the later letters onto the wrong answers.
+        letters = []
+        for item in value:
+            text = str(item).strip().upper()
+            letters.append(text[:1] if text else "")
+        return letters
     return []
 
 

@@ -428,6 +428,36 @@ def _compact_ids(ids: Sequence[str]) -> str:
     return ", ".join(cleaned)
 
 
+def _unverified_contribution_warning(package: ReviewPackage, languages: Sequence[str]) -> list[str]:
+    """Visible notice for contribution excerpts that never matched the manuscript."""
+    ids = [
+        claim.id
+        for claim in package.ledger_claims
+        if claim.metadata.get("kind") == "listed_contribution"
+        and claim.metadata.get("verification") == "unverified"
+    ]
+    if not ids:
+        return []
+    listed = ", ".join(f"`{item}`" for item in ids)
+    if list(languages) == ["zh-Hans"]:
+        text = (
+            f"警告：贡献 {listed} 的摘录在稿件中未找到。"
+            "这些条目保留为未核验记录，不作为已核验发现。"
+        )
+    elif len(languages) == 1:
+        text = (
+            f"Warning: contribution excerpts for {listed} were not found in the manuscript. "
+            "They remain in this package as unverified and are not verified findings."
+        )
+    else:
+        text = (
+            f"Warning: contribution excerpts for {listed} were not found in the manuscript "
+            "and remain unverified. "
+            f"警告：贡献 {listed} 的摘录在稿件中未找到，保留为未核验记录。"
+        )
+    return [text, ""]
+
+
 def _legend_line(status: StatusNote, languages: Sequence[str], params: str | None = None) -> str:
     extra = f" ({params})" if params else ""
     if len(languages) == 1:
@@ -824,6 +854,7 @@ def _render_monolingual(package: ReviewPackage, language: str) -> str:
         f"- Editorial: {counts['editorial']}",
         "",
     ]
+    lines.extend(_unverified_contribution_warning(package, [language]))
     lines.extend(_render_how_to_read([language]))
 
     summary_text = None
@@ -991,6 +1022,7 @@ def _render_multilingual(package: ReviewPackage, languages: Sequence[str]) -> st
         f"- Editorial: {counts['editorial']}",
         "",
     ]
+    lines.extend(_unverified_contribution_warning(package, languages))
     lines.extend(_render_how_to_read(languages))
 
     claims_by_kind = {kind: [] for kind in CLAIM_SECTION}
