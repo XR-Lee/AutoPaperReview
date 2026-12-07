@@ -117,12 +117,13 @@ def edit(manuscript, feedback, options, url, model):
 
 
 def record_failure(row: dict, *, choice: bool) -> None:
-    """Keep an evaluation error in the scored denominator instead of dropping the trial."""
-    row["counts_in_denominator"] = True
+    """An evaluation error is not a wrong answer and leaves the accuracy denominator."""
+    row["counts_in_denominator"] = False
+    row["eval_error"] = True
     if choice:
-        row["correct"] = False
+        row.pop("correct", None)
     else:
-        row["grade"] = "unevaluated"
+        row.pop("grade", None)
 
 
 def main():

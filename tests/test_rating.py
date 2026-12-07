@@ -17,6 +17,7 @@ from autopaperreview.models import (
     FormatCheck,
     LocalizedText,
     OverallScoreMethod,
+    ReviewDecision,
     ReviewIssue,
     ReviewPackage,
     SarDimension,
@@ -353,6 +354,73 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(batch.pairs[0].decision_gap, "same_cap")
         self.assertEqual(batch.pairs[0].axis, "evidence_fairness")
         self.assertIn(batch.order[0], {"left", "right"})
+
+    def test_rejected_and_superseded_issues_do_not_cap(self) -> None:
+        for decision in (ReviewDecision.rejected, ReviewDecision.superseded):
+            with self.subTest(decision=decision):
+                closed = _fatal("I-closed", FatalClass.invalid_protocol).model_copy(update={"decision": decision})
+                scored = rate_venue(_package("closed", _all(8), issues=[closed]))
+                self.assertEqual(scored.value, 8)
+                self.assertEqual(scored.metadata["cap_ids"], [])
+        accepted = _fatal("I-keep", FatalClass.invalid_protocol).model_copy(
+            update={"decision": ReviewDecision.accepted}
+        )
+        kept = rate_venue(_package("kept", _all(8), issues=[accepted]))
+        self.assertEqual(kept.value, 3)
+        self.assertEqual(kept.metadata["cap_ids"], ["I-keep"])
+
+    def test_a_format_cap_still_applies_when_the_issue_is_closed(self) -> None:
+        closed = _fatal("I-closed", FatalClass.invalid_protocol).model_copy(
+            update={"decision": ReviewDecision.rejected}
+        )
+        package = _package("fmt", _all(8), issues=[closed])
+        package.format_checks = [
+            FormatCheck(
+                id="FMT-pages",
+                check="content_page_limit",
+                passed=False,
+                fatal_class=FatalClass.format_desk_reject,
+                detail=localized("Main text exceeds the page limit."),
+            )
+        ]
+        scored = rate_venue(package)
+        self.assertEqual(scored.value, 1)
+        self.assertEqual(scored.metadata["cap_ids"], ["FMT-pages"])
+
+    def test_declared_reuse_keeps_a_stored_score_when_no_issue_is_closed(self) -> None:
+        stored_package = _package("kept", _all(8))
+        stored = rate_venue(stored_package).model_copy(update={"value": 6})
+        held = stored_package.model_copy(update={"overall_score": stored})
+        other = _package("other", _all(4))
+        batch = calibrate_packages([held, other])
+        self.assertEqual(batch.order, ["kept", "other"])
+        self.assertEqual(batch.pairs[0].left_value, 6)
+        self.assertEqual(batch.pairs[0].right_value, rate_venue(other).value)
+        self.assertLess(batch.pairs[0].right_value, 6)
+
+    def test_declared_reuse_drops_a_cap_from_a_closed_issue(self) -> None:
+        open_issue = _fatal("I-cap", FatalClass.invalid_protocol)
+        base = _package("stale", _all(8), issues=[open_issue])
+        old = rate_venue(base)
+        self.assertEqual(old.value, 3)
+        self.assertEqual(old.metadata["cap_ids"], ["I-cap"])
+        closed = open_issue.model_copy(update={"decision": ReviewDecision.rejected})
+        stale = base.model_copy(update={"issues": [closed], "overall_score": old})
+        peer = _package("peer", _all(8))
+        batch = calibrate_packages(
+            [stale, peer],
+            [
+                TieNote(
+                    "stale",
+                    "peer",
+                    "formula",
+                    "Both are uncapped uniform eights once the closed issue is ignored.",
+                )
+            ],
+        )
+        self.assertEqual(batch.pairs[0].left_value, 8)
+        self.assertEqual(batch.pairs[0].right_value, 8)
+        self.assertEqual(batch.pairs[0].decision_gap, "same_cap")
 
     def test_distinct_bins_do_not_require_a_tie_note(self) -> None:
         strong = _package("strong", _all(8))

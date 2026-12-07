@@ -231,6 +231,10 @@ class ContributionJudgment(ContributionBatch):
                 else None
             )
             if not claim_quote or not claim_quote.strip() or not item.excerpt.strip():
+                if manuscript is not None:
+                    # The excerpt is not in this manuscript. Keep the item; the
+                    # pipeline marks it unverified after the one retry.
+                    continue
                 raise ValueError(
                     f"{item.id}: a no-change judgment needs the claim_excerpt and a separate supporting excerpt"
                 )
@@ -244,9 +248,7 @@ class ContributionJudgment(ContributionBatch):
                 item.claim_excerpt = claim_quote
                 continue
             if not claim_span or not support_span:
-                raise ValueError(
-                    f"{item.id}: copy both the claim and its supporting observation from the manuscript"
-                )
+                continue
             canonical_claim = manuscript[claim_span[0] : claim_span[1]]
             canonical_support = manuscript[support_span[0] : support_span[1]]
             if passage_key(canonical_claim) != passage_key(item.claim):
@@ -3579,6 +3581,113 @@ def _contribution_retry_message(missing: list[tuple[str, str]]) -> str:
     return "\n".join(lines)
 
 
+def _unverified_contribution(item: ContributionItem | ContributionWithAction, *, reason: str) -> LedgerClaim:
+    """Keep a contribution whose excerpt never resolved. It is not a finding."""
+    from .status_notes import UNVERIFIED_FINDING_EN
+
+    claim_excerpt = getattr(item, "claim_excerpt", None)
+    if isinstance(item, ContributionWithAction):
+        action = item.required_action
+    else:
+        action = item.revision.action if item.revision else None
+    metadata: dict[str, Any] = {
+        "kind": "listed_contribution",
+        "judgment": "contributions",
+        "verification": "unverified",
+        "audit": "unverified",
+        "note_code": "unverified",
+        "unverified_reason": reason,
+        "tests": item.tests,
+        "comparator": item.comparator,
+    }
+    if isinstance(claim_excerpt, str) and claim_excerpt.strip():
+        metadata["claim_excerpt"] = claim_excerpt
+    if action:
+        metadata["requested_action"] = action
+    return LedgerClaim(
+        id=item.id,
+        claim=_localized(item.claim),
+        risk=_localized(UNVERIFIED_FINDING_EN),
+        metadata=metadata,
+    )
+
+
+def _contribution_verified(claim: LedgerClaim) -> bool:
+    return claim.metadata.get("verification") != "unverified"
+
+
+def _merge_contribution_passes(
+    first: tuple[list[LedgerClaim], list[ReviewIssue], list[EvidenceRecord], list[tuple[str, str]]],
+    second: tuple[list[LedgerClaim], list[ReviewIssue], list[EvidenceRecord], list[tuple[str, str]]],
+) -> tuple[list[LedgerClaim], list[ReviewIssue], list[EvidenceRecord], list[tuple[str, str]]]:
+    """Keep a contribution the retry omitted, and prefer a verified pass.
+
+    A retry that still locates every first-pass contribution replaces that pass,
+    which is the previous behavior. A retry that drops or fails to locate one
+    does not erase a contribution the first pass already matched.
+    """
+    first_claims, first_issues, first_evidence, _first_missing = first
+    second_claims, second_issues, second_evidence, second_missing = second
+    second_by_id = {claim.id: claim for claim in second_claims}
+    covered = all(claim.id in second_by_id for claim in first_claims)
+    verified_kept = all(
+        _contribution_verified(second_by_id[claim.id])
+        for claim in first_claims
+        if _contribution_verified(claim) and claim.id in second_by_id
+    )
+    if not second_missing and covered and verified_kept:
+        return second
+
+    def issue_index(issues: list[ReviewIssue]) -> dict[str, ReviewIssue]:
+        indexed: dict[str, ReviewIssue] = {}
+        for issue in issues:
+            key = issue.metadata.get("contribution_id")
+            if not isinstance(key, str):
+                key = issue.id[2:] if issue.id.startswith("I-") else issue.id
+            indexed[key] = issue
+        return indexed
+
+    first_issue = issue_index(first_issues)
+    second_issue = issue_index(second_issues)
+    first_record = {record.id: record for record in first_evidence}
+    second_record = {record.id: record for record in second_evidence}
+    first_by_id = {claim.id: claim for claim in first_claims}
+    order = list(dict.fromkeys([claim.id for claim in second_claims] + [claim.id for claim in first_claims]))
+    claims: list[LedgerClaim] = []
+    issues: list[ReviewIssue] = []
+    evidence: list[EvidenceRecord] = []
+    missing: list[tuple[str, str]] = []
+    for claim_id in order:
+        right = second_by_id.get(claim_id)
+        left = first_by_id.get(claim_id)
+        source_issues = second_issue
+        source_records = second_record
+        if right is not None and _contribution_verified(right):
+            chosen = right
+        elif left is not None and _contribution_verified(left):
+            chosen = left
+            source_issues = first_issue
+            source_records = first_record
+        elif right is not None:
+            chosen = right
+        else:
+            chosen = left
+        if chosen is None:
+            continue
+        claims.append(chosen)
+        if _contribution_verified(chosen):
+            issue = source_issues.get(claim_id)
+            record = source_records.get(f"E-{claim_id}")
+            if issue is not None:
+                issues.append(issue)
+            if record is not None:
+                evidence.append(record)
+            continue
+        reason = str(chosen.metadata.get("unverified_reason") or "excerpt does not occur in the manuscript")
+        missing.append((claim_id, reason))
+    return claims, issues, evidence, missing
+
+
 def _materialize_contributions(
     payload: ContributionJudgment | ContributionActionJudgment,
     request: ReviewRequest,
@@ -3598,6 +3707,21 @@ def _materialize_contributions(
             action = item.revision.action if item.revision else None
             completion_check = item.revision.completion_check if item.revision else None
             claim_excerpt = item.claim_excerpt
+        if action is None:
+            claim_text = (claim_excerpt or item.claim).strip()
+            claim_span = (
+                _resolve_span(claim_text, request.source_text, allow_fuzzy=False) if claim_text else None
+            )
+            support_span = (
+                _resolve_span(item.excerpt, request.source_text, allow_fuzzy=False)
+                if item.excerpt.strip()
+                else None
+            )
+            if not claim_span or not support_span:
+                reason = "excerpt does not occur in the manuscript"
+                missing.append((item.id, reason))
+                claims.append(_unverified_contribution(item, reason=reason))
+                continue
         anchor = locate_excerpt(
             item.excerpt,
             manuscript=request.source_text,
@@ -3605,7 +3729,9 @@ def _materialize_contributions(
             snapshots=snapshots if action else [],
         )
         if anchor is None:
-            missing.append((item.id, "excerpt does not occur in the manuscript or a retrieved snapshot"))
+            reason = "excerpt does not occur in the manuscript or a retrieved snapshot"
+            missing.append((item.id, reason))
+            claims.append(_unverified_contribution(item, reason=reason))
             continue
         evidence_id = f"E-{item.id}"
         quote = anchor.excerpt or item.excerpt
@@ -3690,18 +3816,17 @@ def _run_judgments(
             judgment_name = "contributions"
             schema = ContributionJudgment
             context = {"manuscript": request.source_text}
-        found_claims, found_issues, found_evidence, missing = _materialize_contributions(
-            payload, request, snapshots, route_id
-        )
-        if missing:
+        found = _materialize_contributions(payload, request, snapshots, route_id)
+        if found[3]:
             payload = session.continue_with_error(
-                judgment_name, _contribution_retry_message(missing), schema, context=context
+                judgment_name, _contribution_retry_message(found[3]), schema, context=context
             )
-            found_claims, found_issues, found_evidence, missing = _materialize_contributions(
-                payload, request, snapshots, route_id
+            found = _merge_contribution_passes(
+                found, _materialize_contributions(payload, request, snapshots, route_id)
             )
-            for item_id, reason in missing:
-                session.reject(judgment_name, item_id, reason, category="contribution_excerpt")
+        found_claims, found_issues, found_evidence, missing = found
+        for item_id, reason in missing:
+            session.reject(judgment_name, item_id, reason, category="contribution_excerpt")
         claims.extend(found_claims)
         issues.extend(found_issues)
         evidence.extend(found_evidence)

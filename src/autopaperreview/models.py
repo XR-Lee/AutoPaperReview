@@ -190,6 +190,11 @@ class ReviewDecision(str, Enum):
     superseded = "superseded"
 
 
+# A closed decision stays in the package as a record. It does not cap a score,
+# satisfy a gate, or mark a contribution checked. Accepted and open still do.
+CLOSED_REVIEW_DECISIONS = frozenset({ReviewDecision.rejected, ReviewDecision.superseded})
+
+
 class LocalizedText(StrictModel):
     primary: str = Field(min_length=1)
     language: str = Field(default="en", min_length=2)

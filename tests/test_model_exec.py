@@ -3464,6 +3464,65 @@ class ContributionGroundingTests(unittest.TestCase):
             )
             self.assertEqual(package["issues"][0]["id"], "I-C9")
 
+    def test_unmatched_contribution_stays_unverified_and_the_stage_succeeds(self) -> None:
+        def reply(payload, attempt):
+            del payload, attempt
+            content = json.loads(_contribution())
+            content["items"][0].update(
+                claim=CONTRIBUTION,
+                revision=None,
+                claim_excerpt=CONTRIBUTION,
+                excerpt="not in this manuscript",
+            )
+            return _chat(json.dumps(content))
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
+            manifest = run_pipeline(config)
+            self.assertEqual(server.counts["contributions"], 2)
+            output = workspace / ".runs" / manifest.run_id / "stages/review/package.json"
+            package = json.loads(output.read_text(encoding="utf-8"))
+            self.assertFalse(package["issues"])
+            claim = package["ledger_claims"][0]
+            self.assertEqual(claim["id"], "C1")
+            self.assertEqual(claim["metadata"]["verification"], "unverified")
+            self.assertNotIn("revision_requested", claim["metadata"])
+            from autopaperreview.models import ReviewPackage
+            from autopaperreview.reporting import render_markdown
+            from autopaperreview.revision_feedback import revision_feedback
+
+            loaded = ReviewPackage.model_validate(package)
+            markdown = render_markdown(loaded)
+            self.assertIn("Warning:", markdown)
+            self.assertIn("`C1`", markdown)
+            self.assertIn("unverified", markdown)
+            feedback = revision_feedback(loaded, manuscript=MANUSCRIPT)
+            self.assertEqual(feedback["contributions"][0]["status"], "unverified")
+            self.assertEqual(feedback["contributions"][0]["issue_ids"], [])
+
+    def test_retry_does_not_drop_a_contribution_the_first_pass_matched(self) -> None:
+        def reply(payload, attempt):
+            del payload
+            matched = json.loads(_contribution())["items"][0]
+            matched["id"] = "C1"
+            missing = json.loads(_contribution())["items"][0]
+            missing["id"] = "C2"
+            missing["excerpt"] = "not in this manuscript"
+            items = [matched, missing] if attempt == 1 else [missing]
+            return _chat(json.dumps({"items": items}))
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            config = _write_project(workspace, base_url=server.base_url, judgments=["contributions"])
+            manifest = run_pipeline(config)
+            self.assertEqual(server.counts["contributions"], 2)
+            output = workspace / ".runs" / manifest.run_id / "stages/review/package.json"
+            package = json.loads(output.read_text(encoding="utf-8"))
+            claims = {item["id"]: item for item in package["ledger_claims"]}
+            self.assertEqual(set(claims), {"C1", "C2"})
+            self.assertNotEqual(claims["C1"]["metadata"].get("verification"), "unverified")
+            self.assertEqual(claims["C2"]["metadata"]["verification"], "unverified")
+            self.assertEqual([issue["id"] for issue in package["issues"]], ["I-C1"])
+
 
 class tempfile_dir:
     def __enter__(self) -> Path:

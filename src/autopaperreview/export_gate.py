@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .figures import caption_inventory
 from .ledger import open_covering_contribution_issues
-from .models import OverallScoreMethod, ReviewIssue, ReviewPackage, RouteKind, Severity
+from .models import CLOSED_REVIEW_DECISIONS, OverallScoreMethod, ReviewIssue, ReviewPackage, RouteKind, Severity
 from .readability import first_read_gate_errors, is_major
 from .revision_feedback import supported_contributions
 from .rubrics import COEFFICIENT_SET, DIMENSION_BANDS
@@ -98,9 +98,14 @@ def _historical_default_allows_zero_hits(package: ReviewPackage, params: ExportG
     return any(note.metadata.get("assessment") == "not_assessed" for note in package.claims)
 
 
+def _gating_issues(package: ReviewPackage) -> list[ReviewIssue]:
+    """Issues that still count. Rejected and superseded records do not."""
+    return [issue for issue in package.issues if issue.decision not in CLOSED_REVIEW_DECISIONS]
+
+
 def _cited_figures(package: ReviewPackage) -> set[str]:
     parts: list[str] = []
-    for issue in package.issues:
+    for issue in _gating_issues(package):
         parts.append(issue.location)
         parts.append(issue.evidence.primary)
         if issue.anchor is not None:
@@ -121,12 +126,13 @@ def export_gate_errors(
     manuscript: str | None = None,
 ) -> list[str]:
     errors: list[str] = []
+    gating = _gating_issues(package)
     min_issues = 0 if _historical_default_allows_zero_hits(package, params) else params.min_issues
-    if len(package.issues) < min_issues:
+    if len(gating) < min_issues:
         errors.append(f"export gate requires at least {params.min_issues} issues")
     if len(package.claims) < params.min_claims:
         errors.append(f"export gate requires at least {params.min_claims} claims")
-    anchored = sum(1 for issue in package.issues if issue.anchor is not None)
+    anchored = sum(1 for issue in gating if issue.anchor is not None)
     if anchored < params.min_anchored_issues:
         errors.append(f"export gate requires at least {params.min_anchored_issues} anchored issues")
     if len(package.retrieved_snapshots) < params.min_literature_snapshots:
@@ -152,7 +158,7 @@ def export_gate_errors(
         if has_literature_route and not package.retrieved_snapshots:
             errors.append("export gate requires snapshots when a literature route is declared")
     if params.require_anchor_on_major:
-        missing = [issue.id for issue in package.issues if _is_major(issue) and issue.anchor is None]
+        missing = [issue.id for issue in gating if _is_major(issue) and issue.anchor is None]
         if missing:
             errors.append(f"export gate requires anchors on major/critical issues; missing: {missing}")
     cited_figures = _cited_figures(package)
@@ -188,14 +194,14 @@ def export_gate_errors(
     if params.require_fatal_class_on_critical:
         missing = [
             issue.id
-            for issue in package.issues
+            for issue in gating
             if issue.severity == Severity.critical and issue.fatal_class is None
         ]
         if missing:
             errors.append(f"export gate requires fatal_class on critical issues; missing: {missing}")
     if params.require_decision_relevant_on_major:
-        majors = [issue for issue in package.issues if issue.severity in {Severity.critical, Severity.major}]
-        if majors and not any(issue.decision_relevant for issue in package.issues):
+        majors = [issue for issue in gating if issue.severity in {Severity.critical, Severity.major}]
+        if majors and not any(issue.decision_relevant for issue in gating):
             errors.append("export gate requires a decision-relevant issue when a major or critical issue exists")
     if params.require_page_image_on_visual and RouteKind.visual in route_kinds:
         cited = _cited_figures(package)

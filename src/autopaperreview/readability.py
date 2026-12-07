@@ -12,6 +12,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from .models import (
+    CLOSED_REVIEW_DECISIONS,
     CommentIntent,
     ReviewIssue,
     ReviewPackage,
@@ -138,7 +139,8 @@ def first_read_gate_errors(
     min_explanation_chars: int = 0,
 ) -> list[str]:
     errors: list[str] = []
-    majors = [issue for issue in package.issues if is_major(issue)]
+    issues = [issue for issue in package.issues if issue.decision not in CLOSED_REVIEW_DECISIONS]
+    majors = [issue for issue in issues if is_major(issue)]
     if require_first_read_on_major:
         missing = [issue.id for issue in majors if issue.first_read is None]
         if missing:
@@ -155,7 +157,7 @@ def first_read_gate_errors(
             )
     if min_explanation_chars:
         short: list[str] = []
-        for issue in package.issues:
+        for issue in issues:
             text = (
                 issue.first_read.explanation.primary
                 if issue.first_read is not None

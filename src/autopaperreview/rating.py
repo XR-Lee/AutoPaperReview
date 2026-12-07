@@ -10,6 +10,7 @@ import math
 from typing import Any
 
 from .models import (
+    CLOSED_REVIEW_DECISIONS,
     FatalClass,
     OverallScore,
     OverallScoreMethod,
@@ -122,6 +123,8 @@ def active_caps(package: ReviewPackage) -> list[ActiveCap]:
         caps.append(ActiveCap(record_id, fatal_class, cap, exempted))
 
     for issue in package.issues:
+        if issue.decision in CLOSED_REVIEW_DECISIONS:
+            continue
         if issue.fatal_class is None or not issue.decision_relevant:
             continue
         add(
@@ -953,6 +956,37 @@ class TieNote:
         self.same_bin_justified = same_bin_justified
 
 
+def _same_declared_score(left: OverallScore, right: OverallScore) -> bool:
+    return (
+        left.value == right.value
+        and left.metadata.get("weighted") == right.metadata.get("weighted")
+        and list(left.metadata.get("cap_ids") or []) == list(right.metadata.get("cap_ids") or [])
+    )
+
+
+def _score_for_calibration(package: ReviewPackage) -> OverallScore:
+    """Reuse a stored declared score unless a closed issue would have changed it.
+
+    Packages with no rejected or superseded issue keep the previous reuse path.
+    A closed issue stays on the record, but an old cap or penalty computed while
+    it was open is not the sort key.
+    """
+    existing = package.overall_score
+    reusable = (
+        existing is not None
+        and existing.method == OverallScoreMethod.declared_formula
+        and existing.coefficient_set == COEFFICIENT_SET
+    )
+    if not reusable:
+        return rate_venue(package)
+    if not any(issue.decision in CLOSED_REVIEW_DECISIONS for issue in package.issues):
+        return existing
+    fresh = rate_venue(package)
+    if _same_declared_score(existing, fresh):
+        return existing
+    return fresh
+
+
 def calibrate_packages(packages: list[ReviewPackage], ties: list[TieNote] | None = None):
     """Order packages by the declared formula and require a reason for every tied neighbor."""
     from .models import BatchCalibration, PairRecord
@@ -960,16 +994,10 @@ def calibrate_packages(packages: list[ReviewPackage], ties: list[TieNote] | None
     notes = list(ties or [])
     rows: list[tuple[ReviewPackage, OverallScore]] = []
     for package in packages:
-        existing = package.overall_score
-        if (
-            existing is not None
-            and existing.method == OverallScoreMethod.declared_formula
-            and existing.coefficient_set == COEFFICIENT_SET
-        ):
-            scored = existing
+        scored = _score_for_calibration(package)
+        if scored is package.overall_score:
             current = package
         else:
-            scored = rate_venue(package)
             current = package.model_copy(update={"overall_score": scored})
         rows.append((current, scored))
     rows.sort(

@@ -774,6 +774,8 @@ def render_report(rows: list[ScoreRow], metrics: dict[str, Any]) -> str:
         f"| MAE vs mean official rating | {cell(metrics['mae'])} |",
         f"| Signed error (ours minus human mean) | {cell(metrics['signed_error'])} |",
         f"| Bin agreement (nearest) | {cell(metrics['bin_agreement'])} |",
+        f"| Eval errors | {metrics.get('error_count', 0)} |",
+        f"| Eval error rate | {cell(metrics.get('error_rate', 0.0))} |",
         f"| Bin agreement (snap_down of the mean) | {cell(metrics['snap_bin_agreement'])} |",
         f"| Reviewer bin agreement | {cell(metrics['reviewer_bin_agreement'])} |",
         f"| Accept/reject AUC | {cell(metrics['accept_reject_auc'])} |",
@@ -2111,6 +2113,9 @@ def run_cache(
             _write_json(status_path, status)
             scored.append({"forum_id": forum_id, "our_bin": score["our_bin"]})
         except (PublicCalibrationError, PipelineError, OSError, ValidationError, KeyError, TypeError) as exc:
+            stale_score = project / "our_score.json"
+            if stale_score.is_file():
+                stale_score.unlink()
             status["state"] = "error"
             status["error"] = str(exc)
             _write_json(status_path, status)
@@ -2118,9 +2123,30 @@ def run_cache(
     return {"scored": scored, "awaiting_judgment": awaiting, "errors": errors}
 
 
+def calibration_eval_errors(cache: Path) -> int:
+    """Papers whose rerun failed. They are not accuracy samples."""
+    count = 0
+    for status_path in cache.glob("papers/*/status.json"):
+        try:
+            status = json.loads(status_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if status.get("state") == "error":
+            count += 1
+    return count
+
+
 def collect_rows(cache: Path) -> list[ScoreRow]:
     rows: list[ScoreRow] = []
     for score_path in sorted(cache.glob("papers/*/project/our_score.json")):
+        status_path = score_path.parents[1] / "status.json"
+        if status_path.is_file():
+            try:
+                status = json.loads(status_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                status = {}
+            if status.get("state") == "error":
+                continue
         score = json.loads(score_path.read_text(encoding="utf-8"))
         human_path = score_path.parents[1] / "heldout" / "human.json"
         human = json.loads(human_path.read_text(encoding="utf-8"))
@@ -2155,6 +2181,10 @@ def write_report(cache: Path, output: Path, *, root: Path | None = None) -> dict
     if not rows:
         raise PublicCalibrationError("no scored papers with public ratings are in the cache")
     metrics = summarize(rows)
+    error_count = calibration_eval_errors(cache)
+    metrics["error_count"] = error_count
+    population = metrics["n"] + error_count
+    metrics["error_rate"] = (error_count / population) if population else 0.0
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(render_report(rows, metrics), encoding="utf-8")
     _write_json(cache / "report.json", {"metrics": metrics, "rows": [row.model_dump() for row in rows]})
