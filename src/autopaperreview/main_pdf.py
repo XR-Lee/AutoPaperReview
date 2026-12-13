@@ -51,6 +51,9 @@ _LETTER_HEADING = re.compile(r"^A\.?\s+[A-Z][^,]{2,78}$")
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 _LINE_NUMBER = re.compile(r"^\d{3,4}$")
 _HEADING_PREFIX = re.compile(r"^(?:[A-Z]\.|\d+(?:\.\d+)*\.?)\s+")
+_TABLE_CAPTION = re.compile(r"(?i)^table\s+(?:\d+(?:\.\d+)*[a-z]?|[a-z]|[ivxlcdm]+)(?=[.:\s]|$)")
+_LAYOUT_CELL = re.compile(r"\S+(?: \S+)*")
+_NUMERIC_CELL = re.compile(r"[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?%?")
 
 
 class ManuscriptPdfError(ValueError):
@@ -124,13 +127,13 @@ def parse_main_pages(spec: str, total: int) -> int:
     return last
 
 
-def _pdftotext_pages(pdf: Path) -> list[str] | None:
-    executable = shutil.which("pdftotext")
-    if not executable:
-        return None
-    # Reading order. -layout would interleave the lines of a two-column page.
+def _read_poppler_pages(executable: str, pdf: Path, *, layout: bool = False) -> list[str] | None:
+    options = ["-layout"] if layout else []
     completed = subprocess.run(
-        [executable, "-enc", "UTF-8", str(pdf), "-"], capture_output=True, check=False
+        [executable, *options, "-enc", "UTF-8", str(pdf), "-"],
+        capture_output=True,
+        check=False,
+        timeout=30 if layout else None,
     )
     if completed.returncode != 0:
         return None
@@ -138,6 +141,79 @@ def _pdftotext_pages(pdf: Path) -> list[str] | None:
     if pages and not pages[-1].strip():
         pages = pages[:-1]
     return pages
+
+
+def _layout_table(page: str) -> tuple[str, list[list[str]]] | None:
+    """Find one caption followed by an aligned, rectangular numeric table."""
+    lines = [line for line in page.splitlines() if line.strip()]
+    captions = [i for i, line in enumerate(lines) if _TABLE_CAPTION.match(line.strip())]
+    if len(captions) != 1 or captions[0] + 1 >= len(lines):
+        return None
+    caption = captions[0]
+    header = list(_LAYOUT_CELL.finditer(lines[caption + 1]))
+    if len(header) < 3 or any(_NUMERIC_CELL.fullmatch(cell.group()) for cell in header):
+        return None
+
+    rows = [[cell.group() for cell in header]]
+    for line in lines[caption + 2 :]:
+        cells = list(_LAYOUT_CELL.finditer(line))
+        aligned = len(cells) == len(header) and all(
+            abs(cell.start() - heading.start()) <= 2 for cell, heading in zip(cells, header)
+        )
+        numbers = [_NUMERIC_CELL.fullmatch(cell.group()) is not None for cell in cells]
+        if not aligned and not any(numbers):
+            break
+        if not aligned or numbers[0] or not all(numbers[1:]):
+            return None
+        rows.append([cell.group() for cell in cells])
+    return (lines[caption].strip(), rows) if len(rows) >= 3 else None
+
+
+def _repair_table(page: str, layout: str) -> str:
+    """Replace only whole lines that can be accounted for by the table cells."""
+    candidate = _layout_table(layout)
+    if candidate is None or Counter(page.split()) != Counter(layout.split()):
+        return page
+    caption, rows = candidate
+    lines = page.splitlines(keepends=True)
+    captions = [i for i, line in enumerate(lines) if _TABLE_CAPTION.match(line.strip())]
+    if len(captions) != 1 or lines[captions[0]].strip() != caption:
+        return page
+
+    expected = Counter(cell for row in rows for cell in row)
+    indexes = [i for i, line in enumerate(lines) if line.strip() in expected]
+    if Counter(lines[i].strip() for i in indexes) != expected:
+        return page
+    start = indexes[0]
+    if start <= captions[0] or any(line.strip() for line in lines[captions[0] + 1 : start]):
+        return page
+
+    matched = set(indexes)
+    table = "".join("  ".join(row) + "\n" for row in rows)
+    return "".join(lines[:start]) + table + "".join(
+        line for i, line in enumerate(lines[start:], start) if i not in matched
+    )
+
+
+def _pdftotext_pages(pdf: Path) -> list[str] | None:
+    executable = shutil.which("pdftotext")
+    if not executable:
+        return None
+    pages = _read_poppler_pages(executable, pdf)
+    if not pages or not any(
+        _TABLE_CAPTION.match(line.strip()) for page in pages for line in page.splitlines()
+    ):
+        return pages
+
+    # Reading order is authoritative for prose. Use the second view only to
+    # reconstruct table cells we can unambiguously account for on the same page.
+    try:
+        layout = _read_poppler_pages(executable, pdf, layout=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return pages
+    if layout is None or len(layout) != len(pages):
+        return pages
+    return [_repair_table(page, physical) for page, physical in zip(pages, layout, strict=True)]
 
 
 def _pymupdf_pages(pdf: Path) -> list[str] | None:
