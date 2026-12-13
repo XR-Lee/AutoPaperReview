@@ -27,6 +27,8 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Timer
+from time import monotonic
 from typing import Any
 
 from .hashing import sha256_file
@@ -54,6 +56,10 @@ _HEADING_PREFIX = re.compile(r"^(?:[A-Z]\.|\d+(?:\.\d+)*\.?)\s+")
 _TABLE_CAPTION = re.compile(r"(?i)^table\s+(?:\d+(?:\.\d+)*[a-z]?|[a-z]|[ivxlcdm]+)(?=[.:\s]|$)")
 _LAYOUT_CELL = re.compile(r"\S+(?: \S+)*")
 _NUMERIC_CELL = re.compile(r"[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?%?")
+_TABLE_LAYOUT_BUDGET = 5.0
+_TABLE_LAYOUT_PAGE_LIMIT = 8
+_TABLE_SOURCE_CHAR_LIMIT = 128 * 1024
+_TABLE_LAYOUT_BYTE_LIMIT = 256 * 1024
 
 
 class ManuscriptPdfError(ValueError):
@@ -127,45 +133,77 @@ def parse_main_pages(spec: str, total: int) -> int:
     return last
 
 
-def _read_poppler_pages(executable: str, pdf: Path, *, layout: bool = False) -> list[str] | None:
-    options = ["-layout"] if layout else []
+def _poppler_output_pages(output: bytes) -> list[str]:
+    pages = output.decode("utf-8", errors="replace").split("\f")
+    if pages and not pages[-1].strip():
+        pages.pop()
+    return pages
+
+
+def _read_poppler_pages(executable: str, pdf: Path) -> list[str] | None:
     completed = subprocess.run(
-        [executable, *options, "-enc", "UTF-8", str(pdf), "-"],
+        [executable, "-enc", "UTF-8", str(pdf), "-"],
         capture_output=True,
         check=False,
-        timeout=30 if layout else None,
     )
-    if completed.returncode != 0:
-        return None
-    pages = completed.stdout.decode("utf-8", errors="replace").split("\f")
-    if pages and not pages[-1].strip():
-        pages = pages[:-1]
-    return pages
+    return _poppler_output_pages(completed.stdout) if completed.returncode == 0 else None
+
+
+def _read_poppler_layout(executable: str, pdf: Path, page: int, timeout: float) -> str | None:
+    """Read a capped amount of layout text from one physical page."""
+    number = str(page)
+    command = [executable, "-layout", "-f", number, "-l", number, "-enc", "UTF-8", str(pdf), "-"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+        # The timer also covers a blocked pipe read, including on Windows.
+        timer = Timer(timeout, process.kill)
+        timer.start()
+        try:
+            assert process.stdout is not None
+            output = process.stdout.read(_TABLE_LAYOUT_BYTE_LIMIT + 1)
+            if len(output) > _TABLE_LAYOUT_BYTE_LIMIT or process.wait() != 0:
+                return None
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+            timer.join()
+    pages = _poppler_output_pages(output)
+    return pages[0] if len(pages) == 1 else None
 
 
 def _layout_table(page: str) -> tuple[str, list[list[str]]] | None:
     """Find one caption followed by an aligned, rectangular numeric table."""
-    lines = [line for line in page.splitlines() if line.strip()]
+    lines = page.splitlines()
     captions = [i for i, line in enumerate(lines) if _TABLE_CAPTION.match(line.strip())]
-    if len(captions) != 1 or captions[0] + 1 >= len(lines):
+    if len(captions) != 1:
         return None
     caption = captions[0]
-    header = list(_LAYOUT_CELL.finditer(lines[caption + 1]))
+    following = (line for line in lines[caption + 1 :] if line.strip())
+    header = list(_LAYOUT_CELL.finditer(next(following, "")))
     if len(header) < 3 or any(_NUMERIC_CELL.fullmatch(cell.group()) for cell in header):
         return None
 
     rows = [[cell.group() for cell in header]]
-    for line in lines[caption + 2 :]:
+    past_rows = False
+    for line in following:
         cells = list(_LAYOUT_CELL.finditer(line))
         aligned = len(cells) == len(header) and all(
             abs(cell.start() - heading.start()) <= 2 for cell, heading in zip(cells, header)
         )
         numbers = [_NUMERIC_CELL.fullmatch(cell.group()) is not None for cell in cells]
-        if not aligned and not any(numbers):
-            break
-        if not aligned or numbers[0] or not all(numbers[1:]):
+        if not past_rows and aligned and not numbers[0] and all(numbers[1:]):
+            rows.append([cell.group() for cell in cells])
+            continue
+        # A fragment or another row after a break can belong to the same
+        # table. Do not reconstruct only the prefix before that fragment.
+        row_label = (
+            len(cells) == 1
+            and abs(cells[0].start() - header[0].start()) <= 2
+            and cells[0].end() < header[1].start()
+        )
+        if aligned or row_label or any(_NUMERIC_CELL.fullmatch(token) for token in line.split()):
             return None
-        rows.append([cell.group() for cell in cells])
+        past_rows = True
     return (lines[caption].strip(), rows) if len(rows) >= 3 else None
 
 
@@ -189,6 +227,16 @@ def _repair_table(page: str, layout: str) -> str:
         return page
 
     matched = set(indexes)
+    table_tokens = {token for cell in expected for token in cell.split()}
+    # A token embedded in a different line could be the actual table cell.
+    # Its presence makes an identical standalone token unsafe to move.
+    if any(
+        table_tokens.intersection(line.split())
+        for i, line in enumerate(lines[start:], start)
+        if i not in matched
+    ):
+        return page
+
     table = "".join("  ".join(row) + "\n" for row in rows)
     return "".join(lines[:start]) + table + "".join(
         line for i, line in enumerate(lines[start:], start) if i not in matched
@@ -200,20 +248,31 @@ def _pdftotext_pages(pdf: Path) -> list[str] | None:
     if not executable:
         return None
     pages = _read_poppler_pages(executable, pdf)
-    if not pages or not any(
-        _TABLE_CAPTION.match(line.strip()) for page in pages for line in page.splitlines()
-    ):
+    if not pages:
         return pages
 
-    # Reading order is authoritative for prose. Use the second view only to
-    # reconstruct table cells we can unambiguously account for on the same page.
-    try:
-        layout = _read_poppler_pages(executable, pdf, layout=True)
-    except (OSError, subprocess.TimeoutExpired):
-        return pages
-    if layout is None or len(layout) != len(pages):
-        return pages
-    return [_repair_table(page, physical) for page, physical in zip(pages, layout, strict=True)]
+    # Reading order remains authoritative. Layout is optional and limited to
+    # a few captioned pages within one shared time budget.
+    deadline = monotonic() + _TABLE_LAYOUT_BUDGET
+    attempts = 0
+    for number, page in enumerate(pages, start=1):
+        if attempts >= _TABLE_LAYOUT_PAGE_LIMIT or monotonic() >= deadline:
+            break
+        if len(page) > _TABLE_SOURCE_CHAR_LIMIT or not any(
+            _TABLE_CAPTION.match(line.strip()) for line in page.splitlines()
+        ):
+            continue
+        timeout = deadline - monotonic()
+        if timeout <= 0:
+            break
+        attempts += 1
+        try:
+            physical = _read_poppler_layout(executable, pdf, number, timeout)
+        except OSError:
+            continue
+        if physical is not None:
+            pages[number - 1] = _repair_table(page, physical)
+    return pages
 
 
 def _pymupdf_pages(pdf: Path) -> list[str] | None:
