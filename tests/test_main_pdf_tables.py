@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from autopaperreview import main_pdf
 
@@ -127,29 +128,33 @@ class PopplerTableTests(unittest.TestCase):
         self.assertIn(_EXPECTED_ROWS[2], " ".join(main.pages[0].split()))
         self.assertNotIn("Second page marker", main.text)
 
+    def test_only_the_captioned_physical_page_is_repaired(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = _pdf(
+                Path(folder) / "three.pdf",
+                [[_text(45, 700, "First page marker")], _page("wide"), [_text(45, 700, "Third page marker")]],
+            )
+            result = main_pdf.read_manuscript_pdf(path)
+        self.assertEqual(result.total_pages, 3)
+        self.assertEqual(result.pages[0].strip(), "First page marker")
+        self.assertEqual(result.pages[2].strip(), "Third page marker")
+        self.assertIn("[Page 2]\nFictional geometry exercise", result.text)
+        self.assertIn(_EXPECTED_ROWS[2], " ".join(result.pages[1].split()))
+
 
 class TableRepairFallbackTests(unittest.TestCase):
     plain = "Table A: Fictional measurements\nAgent\nHeat\nRate\nBirch\n11\n21\nCoral\n12\n22\n"
     layout = "Table A: Fictional measurements\nAgent  Heat  Rate\nBirch  11    21\nCoral  12    22\n"
 
     def test_layout_failures_keep_original_pages(self) -> None:
-        for layout in (
-            OSError("unavailable"),
-            subprocess.TimeoutExpired("pdftotext", 30),
-            b"",
-            (self.layout + "\fExtra page").encode(),
-        ):
-            with self.subTest(layout=layout):
-                default = subprocess.CompletedProcess([], 0, self.plain.encode())
-                second = layout if isinstance(layout, (OSError, subprocess.TimeoutExpired)) else subprocess.CompletedProcess(
-                    [], 1 if layout == b"" else 0, layout
-                )
+        for physical in (None, OSError("unavailable")):
+            with self.subTest(physical=physical):
                 with (
                     patch.object(main_pdf.shutil, "which", return_value="pdftotext"),
-                    patch.object(main_pdf.subprocess, "run", side_effect=[default, second]) as run,
+                    patch.object(main_pdf, "_read_poppler_pages", return_value=[self.plain]),
+                    patch.object(main_pdf, "_read_poppler_layout", side_effect=[physical]),
                 ):
                     self.assertEqual(main_pdf._pdftotext_pages(Path("sample.pdf")), [self.plain])
-                self.assertEqual(run.call_count, 2)
 
     def test_ambiguous_pages_keep_the_original(self) -> None:
         fixtures = [
@@ -160,23 +165,106 @@ class TableRepairFallbackTests(unittest.TestCase):
         ]
         for plain, layout in fixtures:
             with self.subTest(layout=layout):
-                first = subprocess.CompletedProcess([], 0, plain.encode())
-                second = subprocess.CompletedProcess([], 0, layout.encode())
-                with (
-                    patch.object(main_pdf.shutil, "which", return_value="pdftotext"),
-                    patch.object(main_pdf.subprocess, "run", side_effect=[first, second]) as run,
-                ):
-                    self.assertEqual(main_pdf._pdftotext_pages(Path("sample.pdf")), [plain])
-                self.assertEqual(run.call_count, 2)
+                self.assertEqual(main_pdf._repair_table(plain, layout), plain)
+
+    def test_only_selected_pages_receive_a_layout_attempt(self) -> None:
+        oversized = self.plain + ("x" * (128 * 1024))
+        pages = ["Plain prose.", oversized, self.plain, self.plain, self.plain]
+        with (
+            patch.object(main_pdf.shutil, "which", return_value="pdftotext"),
+            patch.object(main_pdf, "_read_poppler_pages", return_value=pages.copy()),
+            patch.object(main_pdf, "_TABLE_LAYOUT_PAGE_LIMIT", 2),
+            patch.object(main_pdf, "_read_poppler_layout", return_value=self.layout) as read,
+        ):
+            output = main_pdf._pdftotext_pages(Path("sample.pdf"))
+        self.assertEqual([call.args[2] for call in read.call_args_list], [3, 4])
+        self.assertEqual(output[:2], pages[:2])
+        self.assertEqual(output[4], self.plain)
+        self.assertIn("Coral  12  22", output[2])
+        self.assertIn("Coral  12  22", output[3])
+
+    def test_layout_attempts_share_one_deadline(self) -> None:
+        with (
+            patch.object(main_pdf.shutil, "which", return_value="pdftotext"),
+            patch.object(main_pdf, "_read_poppler_pages", return_value=[self.plain] * 3),
+            patch.object(main_pdf, "monotonic", side_effect=(100, 100, 100, 103, 103, 105)),
+            patch.object(main_pdf, "_read_poppler_layout", return_value=self.layout) as read,
+        ):
+            output = main_pdf._pdftotext_pages(Path("sample.pdf"))
+        self.assertEqual([call.args[2:] for call in read.call_args_list], [(1, 5), (2, 2)])
+        self.assertEqual(output[2], self.plain)
+
+    def test_layout_output_has_a_byte_limit_and_searches_one_page(self) -> None:
+        process = MagicMock()
+        process.stdout.read.return_value = b"x" * 17
+        process.poll.return_value = None
+        with (
+            patch.object(main_pdf, "_TABLE_LAYOUT_BYTE_LIMIT", 16),
+            patch.object(main_pdf.subprocess, "Popen") as popen,
+        ):
+            popen.return_value.__enter__.return_value = process
+            self.assertIsNone(main_pdf._read_poppler_layout("pdftotext", Path("sample.pdf"), 6, 5))
+        self.assertEqual(popen.call_args.args[0][1:6], ["-layout", "-f", "6", "-l", "6"])
+        self.assertEqual(popen.call_args.kwargs["stderr"], subprocess.DEVNULL)
+        process.stdout.read.assert_called_once_with(17)
+        process.kill.assert_called_once()
+
+    def test_missing_extra_or_failed_layout_never_repairs_a_page(self) -> None:
+        for output, result in ((b"", 0), (b"one\ftwo\f", 0), (b"one\f", 1)):
+            with self.subTest(output=output, result=result):
+                process = MagicMock()
+                process.stdout.read.return_value = output
+                process.wait.return_value = result
+                process.poll.return_value = result
+                with patch.object(main_pdf.subprocess, "Popen") as popen:
+                    popen.return_value.__enter__.return_value = process
+                    self.assertIsNone(main_pdf._read_poppler_layout("pdftotext", Path("sample.pdf"), 1, 5))
+
+    def test_layout_timeout_reaps_a_silent_process(self) -> None:
+        start_process = subprocess.Popen
+        child = None
+
+        def silent_process(_command, **options):
+            nonlocal child
+            child = start_process(
+                [sys.executable, "-I", "-B", "-c", "import time; time.sleep(5)"], **options
+            )
+            return child
+
+        with patch.object(main_pdf.subprocess, "Popen", side_effect=silent_process):
+            self.assertIsNone(main_pdf._read_poppler_layout("pdftotext", Path("sample.pdf"), 1, 0.05))
+        self.assertIsNotNone(child)
+        self.assertIsNotNone(child.poll())
+
+    def test_cell_grouped_with_prose_cannot_use_a_later_matching_line(self) -> None:
+        plain = self.plain.replace("Coral\n12\n22\n", "Coral\n12\n22 Discussion\n22\n")
+        layout = self.layout + "Discussion\n22\n"
+        self.assertEqual(main_pdf._repair_table(plain, layout), plain)
+
+    def test_layout_never_repairs_a_prefix_of_a_wrapped_or_misaligned_table(self) -> None:
+        cases = (
+            ("Deep\nPine\n13\n23\n", "Deep\nPine   13    23\n"),
+            ("Deep\nPine\n13\n23\n", "Deep\n\nPine   13    23\n"),
+            ("Deep\nPine\n13\n23\n", "Deep\n\n    Pine   13    23\n"),
+            ("Deep\nPine\n13\n23\n", "Deep\nPine   13 23\n"),
+            ("Wide timber label\nPine\n13\n23\n", "Wide timber label\n\nPine   13    23\n"),
+            ("Wide timber label\nPine 13 23\n", "Wide timber label\n\nPine 13 23\n"),
+        )
+        for plain_tail, layout_tail in cases:
+            with self.subTest(layout=layout_tail):
+                plain = self.plain + plain_tail
+                self.assertEqual(main_pdf._repair_table(plain, self.layout + layout_tail), plain)
 
     def test_prose_does_not_request_layout(self) -> None:
         output = subprocess.CompletedProcess([], 0, b"Ordinary prose only.\n")
         with (
             patch.object(main_pdf.shutil, "which", return_value="pdftotext"),
             patch.object(main_pdf.subprocess, "run", return_value=output) as run,
+            patch.object(main_pdf, "_read_poppler_layout") as read,
         ):
             self.assertEqual(main_pdf._pdftotext_pages(Path("sample.pdf")), ["Ordinary prose only.\n"])
         self.assertEqual(run.call_count, 1)
+        read.assert_not_called()
 
     def test_separate_extractor_fallback_keeps_its_text(self) -> None:
         fallback = ["Table A: Fictional measurements\nAgent\nHeat\nRate\n"]
