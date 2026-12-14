@@ -1899,10 +1899,13 @@ def _rows_for_model(
     *,
     years: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
+    from .eval_outcomes import parsed_row_terminal
+
     years = years or {}
     rows = []
     for row in parsed_rows:
-        if row.get("status") in {"skipped", "error"}:
+        tier_known = labels.get(str(row.get("paper_id"))) in TIER_RANK
+        if parsed_row_terminal(row, tier_known=tier_known) != "scored":
             continue
         tier = labels.get(str(row["paper_id"]))
         if tier not in TIER_RANK:
@@ -1968,34 +1971,45 @@ def _spread(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _bootstrap(rows: list[dict[str, Any]], statistic, *, resamples: int, seed: int) -> dict[str, Any]:
+    from .rank_metrics import annotate_interval, finite_number
+
     point = statistic(rows)
+    point_nonfinite = point is not None and not finite_number(point)
+    if point_nonfinite:
+        point = None
     rng = random.Random(seed)
     drawn: list[float] = []
     count = len(rows)
     if count == 0:
-        return {
-            "point": None,
-            "low": None,
-            "high": None,
-            "defined_resamples": 0,
-            "resamples": resamples,
-            "seed": seed,
-        }
+        return annotate_interval(
+            {
+                "point": None,
+                "low": None,
+                "high": None,
+                "defined_resamples": 0,
+                "resamples": resamples,
+                "seed": seed,
+                "point_nonfinite": point_nonfinite,
+            }
+        )
     for _ in range(resamples):
         sample = [rows[rng.randrange(count)] for _ in range(count)]
         value = statistic(sample)
-        if value is None:
+        if not finite_number(value):
             continue
         drawn.append(float(value))
     low, high = _interval(drawn)
-    return {
-        "point": point,
-        "low": None if low is None else round(low, 4),
-        "high": None if high is None else round(high, 4),
-        "defined_resamples": len(drawn),
-        "resamples": resamples,
-        "seed": seed,
-    }
+    return annotate_interval(
+        {
+            "point": point,
+            "low": None if low is None else round(low, 4),
+            "high": None if high is None else round(high, 4),
+            "defined_resamples": len(drawn),
+            "resamples": resamples,
+            "seed": seed,
+            "point_nonfinite": point_nonfinite,
+        }
+    )
 
 
 def model_metrics(rows: list[dict[str, Any]], *, resamples: int, seed: int) -> dict[str, Any]:
@@ -2058,14 +2072,9 @@ def compare_models(
 
 
 def _format_interval(interval: dict[str, Any]) -> str:
-    point = interval.get("point")
-    low = interval.get("low")
-    high = interval.get("high")
-    if not isinstance(point, (int, float)):
-        return "n/a"
-    if not isinstance(low, (int, float)) or not isinstance(high, (int, float)):
-        return f"{point:.3f}"
-    return f"{float(point):.3f} [{float(low):.3f}, {float(high):.3f}]"
+    from .rank_metrics import format_interval
+
+    return format_interval(interval or {})
 
 
 def _run_key(manifest: dict[str, Any], directory: Path) -> str:
@@ -2506,6 +2515,12 @@ def write_report(
     per_model: dict[str, Any] = {}
     joined: dict[str, list[dict[str, Any]]] = {}
     for model_id, (manifest, rows) in runs.items():
+        from .eval_outcomes import parsed_row_terminal, summarize_labels
+
+        kinds = [
+            parsed_row_terminal(row, tier_known=labels.get(str(row.get("paper_id"))) in TIER_RANK)
+            for row in rows
+        ]
         usable = _rows_for_model(rows, labels, years=years)
         flags = _probe_flags(probe_summary, manifest)
         for row in usable:
@@ -2516,12 +2531,17 @@ def write_report(
         joined[model_id] = usable
         metrics = model_metrics(usable, resamples=resamples, seed=seed)
         skipped = [row for row in rows if row.get("status") == "skipped"]
-        eval_errors = [row for row in rows if row.get("status") == "error"]
         metrics["skipped"] = len(skipped)
         metrics["skipped_by_reason"] = dict(Counter(str(row.get("reason") or "unknown") for row in skipped))
-        metrics["error_count"] = len(eval_errors)
+        outcome = summarize_labels(kinds, accuracy=None)
+        metrics["error_count"] = outcome["error_count"]
         population = metrics["n"] + metrics["error_count"]
         metrics["error_rate"] = (metrics["error_count"] / population) if population else 0.0
+        point = (metrics.get("spearman") or {}).get("point")
+        metrics["accuracy"] = None if metrics["n"] == 0 or not isinstance(point, (int, float)) or isinstance(point, bool) else point
+        metrics["planned"] = outcome["planned"]
+        metrics["outcomes"] = outcome["counts"]
+        metrics["outcomes_balanced"] = outcome["balanced"]
         metrics["extended"] = extended_metrics(usable, resamples=resamples, seed=seed)
         metrics["recognition"] = split_by_recognition(usable, resamples=resamples, seed=seed)
         per_model[model_id] = {

@@ -2,7 +2,7 @@
 
 Spearman and Kendall are against the mean official rating. AUC is accept
 versus reject with ties counted as 0.5. Intervals are a 95% paper-level
-percentile bootstrap. Undefined resamples are skipped. This module does not
+percentile bootstrap. Undefined and non-finite resamples are skipped. This module does not
 read a manuscript and does not fit a coefficient.
 """
 
@@ -16,6 +16,86 @@ from .public_calibration import kendall_tau, roc_auc, spearman
 
 BOOTSTRAP_RESAMPLES = 4000
 BOOTSTRAP_SEED = 20261021
+
+# Promotion rule R1 has not set a minimum ``defined_resamples / resamples`` ratio.
+# Zero defined resamples are invalid. A positive count stays comparable until that rule exists.
+SAMPLING_FLOOR: float | None = None
+
+
+def finite_number(value: Any) -> bool:
+    """True for a real finite number. Booleans are not numbers here."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(float(value))
+
+
+def assess_interval(interval: dict[str, Any] | None) -> dict[str, Any]:
+    """Whether a bootstrap interval may be compared with zero.
+
+    A finite, ordered interval with at least one defined resample is comparable.
+    A finite interval that collapsed to a point is comparable and ``degenerate``.
+    Missing bounds, non-finite bounds, a reversed interval, a non-finite point,
+    and zero defined resamples are not comparable. The sampling floor is not applied.
+    """
+    reason = "undefined"
+    low: float | None = None
+    high: float | None = None
+    if isinstance(interval, dict):
+        reason = None
+        if "defined_resamples" in interval:
+            defined = interval.get("defined_resamples")
+            if not finite_number(defined) or float(defined) <= 0.0:
+                reason = "empty"
+        if reason is None and interval.get("point_nonfinite"):
+            reason = "nonfinite"
+        if (
+            reason is None
+            and "point" in interval
+            and interval.get("point") is not None
+            and not finite_number(interval.get("point"))
+        ):
+            reason = "nonfinite"
+        raw_low = interval.get("low")
+        raw_high = interval.get("high")
+        if reason is None and (raw_low is None or raw_high is None):
+            reason = "undefined"
+        if finite_number(raw_low):
+            low = float(raw_low)
+        if finite_number(raw_high):
+            high = float(raw_high)
+        if reason is None and (low is None or high is None):
+            reason = "nonfinite"
+        if reason is None and low is not None and high is not None and low > high:
+            reason = "reversed"
+    comparable = reason is None
+    return {
+        "comparable": comparable,
+        "degenerate": bool(comparable and low is not None and high is not None and low == high),
+        "reason": reason,
+        "sampling_floor": SAMPLING_FLOOR,
+        "sampling_floor_applied": False,
+    }
+
+
+def annotate_interval(interval: dict[str, Any]) -> dict[str, Any]:
+    """Attach the comparability flags. Numeric endpoints are left unchanged."""
+    assessment = assess_interval(interval)
+    interval["comparable"] = assessment["comparable"]
+    interval["degenerate"] = assessment["degenerate"]
+    interval["invalid_reason"] = assessment["reason"]
+    interval["sampling_floor"] = SAMPLING_FLOOR
+    interval["sampling_floor_applied"] = False
+    return interval
+
+
+def _resample_fraction(interval: dict[str, Any]) -> str:
+    if "defined_resamples" not in interval or "resamples" not in interval:
+        return ""
+    defined = interval.get("defined_resamples")
+    total = interval.get("resamples")
+    if not finite_number(defined) or not finite_number(total):
+        return ""
+    return f" ({int(defined)}/{int(total)})"
 
 
 def _linear_percentile(sorted_values: list[float], probability: float) -> float:
@@ -66,7 +146,23 @@ def bootstrap_interval(
     count = len(score_list)
     if not (count == len(mean_list) == len(label_list)):
         raise ValueError("scores, means, and labels must have the same length")
+    if count == 0:
+        return annotate_interval(
+            {
+                "statistic": statistic,
+                "point": None,
+                "low": None,
+                "high": None,
+                "defined_resamples": 0,
+                "resamples": resamples,
+                "seed": seed,
+                "point_nonfinite": False,
+            }
+        )
     point = agreement(score_list, mean_list, label_list).get(statistic)
+    point_nonfinite = point is not None and not finite_number(point)
+    if point_nonfinite:
+        point = None
     rng = random.Random(seed)
     sample: list[float] = []
     for _ in range(resamples):
@@ -75,7 +171,7 @@ def bootstrap_interval(
         drawn_means = [mean_list[index] for index in indexes]
         drawn_labels = [label_list[index] for index in indexes]
         value = agreement(drawn_scores, drawn_means, drawn_labels).get(statistic)
-        if value is None:
+        if not finite_number(value):
             continue
         sample.append(float(value))
     sample.sort()
@@ -84,15 +180,18 @@ def bootstrap_interval(
     else:
         low = _linear_percentile(sample, 0.025)
         high = _linear_percentile(sample, 0.975)
-    return {
-        "statistic": statistic,
-        "point": point,
-        "low": low,
-        "high": high,
-        "defined_resamples": len(sample),
-        "resamples": resamples,
-        "seed": seed,
-    }
+    return annotate_interval(
+        {
+            "statistic": statistic,
+            "point": point,
+            "low": low,
+            "high": high,
+            "defined_resamples": len(sample),
+            "resamples": resamples,
+            "seed": seed,
+            "point_nonfinite": point_nonfinite,
+        }
+    )
 
 
 def metric_row(
@@ -112,14 +211,29 @@ def metric_row(
 
 
 def format_interval(interval: dict[str, Any]) -> str:
-    point = interval.get("point")
-    low = interval.get("low")
-    high = interval.get("high")
-    if not isinstance(point, (int, float)):
-        return "n/a"
-    if not isinstance(low, (int, float)) or not isinstance(high, (int, float)):
-        return f"{point:.3f}"
-    return f"{point:.3f} [{low:.3f}, {high:.3f}]"
+    """Point and percentile interval, with ``defined_resamples/resamples`` when those fields exist.
+
+    A degenerate finite interval is marked ``degenerate``. An interval that cannot
+    be compared with zero is marked with its reason instead of looking like a pass.
+    """
+    if not isinstance(interval, dict):
+        return "n/a undefined"
+    assessment = assess_interval(interval)
+    fraction = _resample_fraction(interval)
+    point = float(interval["point"]) if finite_number(interval.get("point")) else None
+    if not assessment["comparable"]:
+        reason = assessment["reason"] or "invalid"
+        if point is None:
+            return f"n/a{fraction} {reason}"
+        return f"{point:.3f}{fraction} {reason}"
+    if point is None:
+        return f"n/a{fraction}"
+    low = float(interval["low"])
+    high = float(interval["high"])
+    text = f"{point:.3f} [{low:.3f}, {high:.3f}]"
+    if assessment["degenerate"]:
+        text += " degenerate"
+    return text + fraction
 
 
 class RankScoreError(ValueError):

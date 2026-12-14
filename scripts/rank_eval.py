@@ -96,7 +96,7 @@ def _records(
         forum_id = directory_id
         if ids is not None and forum_id not in ids:
             continue
-        if _directory_status(human_path).get("state") == "error":
+        if _score_blocks_accuracy(human_path, score):
             if strict:
                 raise FixedEvalError("error-state score is not a locked rank")
             continue
@@ -166,6 +166,79 @@ def _records(
             }
         )
     return rows
+
+
+def _read_json_dict(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        payload = json.loads(read_text(path))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _score_blocks_accuracy(human_path: Path, score: dict) -> bool:
+    from autopaperreview.eval_outcomes import record_blocks_accuracy
+
+    return record_blocks_accuracy(_directory_status(human_path), score)
+
+
+def _label_rank_input(cache: Path, forum_id: str, score: dict) -> str:
+    from autopaperreview.eval_outcomes import record_blocks_accuracy
+
+    paper = cache / "papers" / forum_id
+    status = _read_json_dict(paper / "status.json")
+    if record_blocks_accuracy(status, score or None):
+        return "eval_error"
+    human = _read_json_dict(paper / "heldout" / "human.json")
+    ratings = human.get("ratings") or []
+    if human.get("decision") in {"accept", "reject"} and len(ratings) >= 2:
+        return "scored"
+    return "incomplete"
+
+
+def _rank_outcomes(
+    cache: Path,
+    ids: set[str] | None,
+    baseline_scores: dict[str, dict] | None,
+) -> dict:
+    """Count every cache or baseline input once, including rows a locked run refuses."""
+    from autopaperreview.eval_outcomes import summarize_labels
+
+    labels: list[str] = []
+    seen: set[str] = set()
+    for score_path in sorted(cache.glob("papers/*/project/our_score.json")):
+        forum_id = score_path.parents[1].name
+        if ids is not None and forum_id not in ids:
+            continue
+        seen.add(forum_id)
+        labels.append(_label_rank_input(cache, forum_id, _read_json_dict(score_path)))
+    for forum_id, score in (baseline_scores or {}).items():
+        if forum_id in seen or (ids is not None and forum_id not in ids):
+            continue
+        payload = score if isinstance(score, dict) else {}
+        labels.append(_label_rank_input(cache, forum_id, payload))
+    return summarize_labels(labels, accuracy=None)
+
+
+def _write_rejected_rank_summary(output: Path, outcome: dict) -> None:
+    """Structured summary for a run whose accuracy denominator is empty."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "preregistered": LOCKED_CANDIDATE,
+        "confirmation": "rejected",
+        "n": 0,
+        "accuracy": None,
+        "metrics": None,
+        "rows": [],
+        "planned": outcome["planned"],
+        "outcomes": outcome["counts"],
+        "outcomes_balanced": outcome["balanced"],
+        "error_count": outcome["error_count"],
+        "error_rate": outcome["error_rate"],
+    }
+    write_text(output, json.dumps(body, ensure_ascii=False, indent=2) + "\n")
 
 
 def _dev_stamp(cache: Path) -> dict | None:
@@ -492,13 +565,29 @@ def _run(args, output):
     formal = fixed_meta is not None and not args.explore
     strict = args.mode == "locked" and not args.explore
     provenance = None
+    outcome = _rank_outcomes(cache, wanted, baseline_scores)
+
+    def _reject_empty() -> None:
+        _write_rejected_rank_summary(output, outcome)
+        print(
+            "n=0 accuracy=empty "
+            f"error_count={outcome['error_count']} "
+            f"error_rate={outcome['error_rate']:.4f} "
+            f"planned={outcome['planned']} confirmation=rejected"
+        )
+
     try:
         stamp = _dev_stamp(cache) if formal else None
         records = _records(cache, wanted, baseline_scores, strict=strict)
         if formal and stamp != _dev_stamp(cache):
             raise FixedEvalError("fixed-run stamp changed while reading scores")
     except (FixedEvalError, RankScoreError) as exc:
+        if outcome["planned"] > 0 and outcome["scored"] == 0 and "error-state" in str(exc):
+            _reject_empty()
         print(str(exc), file=sys.stderr)
+        return 2
+    if outcome["planned"] > 0 and outcome["scored"] == 0:
+        _reject_empty()
         return 2
     if fixed_meta is not None and not args.explore:
         scored = {str(record["forum_id"]) for record in records}
@@ -585,6 +674,13 @@ def _run(args, output):
         body.update(provenance)
     if fixed_meta is not None:
         body.update(fixed_meta)
+    body["planned"] = outcome["planned"]
+    body["outcomes"] = outcome["counts"]
+    body["outcomes_balanced"] = outcome["balanced"]
+    body["error_count"] = outcome["error_count"]
+    body["error_rate"] = outcome["error_rate"]
+    primary = table.get("shipped") or (table.get(names[0]) if names else {}) or {}
+    body["accuracy"] = (primary.get("point") or {}).get("spearman")
     grounded_count = sum(bool(row.get("grounded_weaknesses")) for row in records)
     if dev_confirmation and stamp and "run_id" in stamp:
         body["fixed_run_id"] = stamp["run_id"]

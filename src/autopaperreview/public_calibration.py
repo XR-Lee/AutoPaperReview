@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .adapters import digest_packet_text, load_review_adapter
 from .anchors import HOLISTIC_MODES, LOCKED_HOLISTIC_MODE, LOCKED_HOLISTIC_SAMPLES
 from .iclr_anonymize import anonymize_iclr_submission, own_arxiv_ids
+from .eval_outcomes import record_blocks_accuracy, summarize_labels
 from .input_view import text_record
 from .pipeline import PipelineError, awaiting_requests, run_pipeline
 from .rating import snap_down
@@ -812,6 +813,15 @@ def render_report(rows: list[ScoreRow], metrics: dict[str, Any]) -> str:
         f"| Bin agreement (nearest) | {cell(metrics['bin_agreement'])} |",
         f"| Eval errors | {metrics.get('error_count', 0)} |",
         f"| Eval error rate | {cell(metrics.get('error_rate', 0.0))} |",
+        *(
+            [
+                f"| Planned | {metrics['planned']} |",
+                f"| Accuracy | {cell(metrics.get('accuracy'))} |",
+                f"| Outcomes balanced | {metrics.get('outcomes_balanced')} |",
+            ]
+            if "planned" in metrics
+            else []
+        ),
         f"| Bin agreement (snap_down of the mean) | {cell(metrics['snap_bin_agreement'])} |",
         f"| Reviewer bin agreement | {cell(metrics['reviewer_bin_agreement'])} |",
         f"| Accept/reject AUC | {cell(metrics['accept_reject_auc'])} |",
@@ -2178,31 +2188,85 @@ def run_cache(
     return {"scored": scored, "awaiting_judgment": awaiting, "errors": errors}
 
 
+def _calibration_paper_dirs(cache: Path) -> list[Path]:
+    root = cache / "papers"
+    if not root.is_dir():
+        return []
+    return sorted(path for path in root.iterdir() if path.is_dir())
+
+
+def _read_status(paper: Path) -> dict[str, Any]:
+    path = paper / "status.json"
+    if not path.is_file():
+        return {}
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _calibration_usable(score: dict[str, Any] | None, human_path: Path) -> bool:
+    if not isinstance(score, dict) or not human_path.is_file():
+        return False
+    human = json.loads(human_path.read_text(encoding="utf-8"))
+    if human.get("decision") not in {"accept", "reject"}:
+        return False
+    ratings = [int(item) for item in human.get("ratings") or []]
+    if len(ratings) < 2:
+        return False
+    int(score["our_bin"])
+    return True
+
+
+def _calibration_terminal(paper: Path) -> str:
+    """One cache paper, one terminal state. An error-state score is not scored."""
+    status = _read_status(paper)
+    if record_blocks_accuracy(status, None):
+        return "eval_error"
+    score_path = paper / "project" / "our_score.json"
+    score: dict[str, Any] | None = None
+    if score_path.is_file():
+        try:
+            loaded = json.loads(score_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return "unscorable"
+        if isinstance(loaded, dict):
+            score = loaded
+    if record_blocks_accuracy(status, score):
+        return "eval_error"
+    state = status.get("state")
+    if state == "skipped":
+        return "skipped"
+    if state == "abstained":
+        return "abstained"
+    try:
+        usable = _calibration_usable(score, paper / "heldout" / "human.json")
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        return "unscorable"
+    if usable:
+        return "scored"
+    if state in {"fetched", "prepared", "awaiting_judgment"}:
+        return "incomplete"
+    if score is not None or state == "scored":
+        return "unscorable"
+    return "incomplete"
+
+
 def calibration_eval_errors(cache: Path) -> int:
     """Papers whose rerun failed. They are not accuracy samples."""
-    count = 0
-    for status_path in cache.glob("papers/*/status.json"):
-        try:
-            status = json.loads(status_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if status.get("state") == "error":
-            count += 1
-    return count
+    return sum(1 for paper in _calibration_paper_dirs(cache) if _calibration_terminal(paper) == "eval_error")
 
 
 def collect_rows(cache: Path) -> list[ScoreRow]:
     rows: list[ScoreRow] = []
     for score_path in sorted(cache.glob("papers/*/project/our_score.json")):
-        status_path = score_path.parents[1] / "status.json"
-        if status_path.is_file():
-            try:
-                status = json.loads(status_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                status = {}
-            if status.get("state") == "error":
-                continue
+        status = _read_status(score_path.parents[1])
+        if record_blocks_accuracy(status, None):
+            continue
         score = json.loads(score_path.read_text(encoding="utf-8"))
+        if record_blocks_accuracy(status, score):
+            continue
         human_path = score_path.parents[1] / "heldout" / "human.json"
         human = json.loads(human_path.read_text(encoding="utf-8"))
         decision = human.get("decision")
@@ -2235,14 +2299,19 @@ def collect_rows(cache: Path) -> list[ScoreRow]:
 def write_report(cache: Path, output: Path, *, root: Path | None = None) -> dict[str, Any]:
     cache = assert_local_only(cache, root=root)
     output = assert_local_only(output, root=root)
-    rows = collect_rows(cache)
-    if not rows:
+    papers = _calibration_paper_dirs(cache)
+    if not papers:
         raise PublicCalibrationError("no scored papers with public ratings are in the cache")
+    rows = collect_rows(cache)
+    labels = [_calibration_terminal(paper) for paper in papers]
     metrics = summarize(rows)
-    error_count = calibration_eval_errors(cache)
-    metrics["error_count"] = error_count
-    population = metrics["n"] + error_count
-    metrics["error_rate"] = (error_count / population) if population else 0.0
+    outcome = summarize_labels(labels, accuracy=None if not rows else metrics.get("accept_reject_auc"))
+    metrics["error_count"] = outcome["error_count"]
+    metrics["error_rate"] = outcome["error_rate"]
+    metrics["planned"] = outcome["planned"]
+    metrics["outcomes"] = outcome["counts"]
+    metrics["outcomes_balanced"] = outcome["balanced"]
+    metrics["accuracy"] = outcome["accuracy"]
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(render_report(rows, metrics), encoding="utf-8")
     _write_json(cache / "report.json", {"metrics": metrics, "rows": [row.model_dump() for row in rows]})

@@ -120,6 +120,7 @@ def record_failure(row: dict, *, choice: bool) -> None:
     """An evaluation error is not a wrong answer and leaves the accuracy denominator."""
     row["counts_in_denominator"] = False
     row["eval_error"] = True
+    row["terminal"] = "eval_error"
     if choice:
         row.pop("correct", None)
     else:
