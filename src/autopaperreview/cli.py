@@ -250,6 +250,44 @@ def _load_only_ids(path: str | None, split: str | None) -> set[str] | None:
     return {str(item) for item in values}
 
 
+def _git_tree() -> str | None:
+    """The git tree of this checkout, when git can name it. Confirmation does not require it to equal HEAD later."""
+    import re
+    import subprocess
+
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD^{tree}"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = completed.stdout.strip()
+    if completed.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
+        return None
+    return value
+
+
+def _completion_manifest(stamp: dict) -> dict:
+    """One worker record. Paper ids stay in the local cache file."""
+    worker = {
+        "coefficient_set": stamp.get("coefficient_set"),
+        "code_tree": stamp.get("code_tree"),
+        "content_sha256": stamp.get("content_sha256"),
+        "effort": stamp.get("effort"),
+        "forum_ids": list(stamp.get("completed_ids") or []),
+        "model_id": stamp.get("model_id"),
+        "run_id": stamp.get("run_id"),
+        "score_path": stamp.get("score_path"),
+        "system_sha256": stamp.get("system_sha256"),
+        "task_sha256": stamp.get("task_sha256"),
+    }
+    return {"workers": [worker]}
+
+
 def command_calibrate_eval_run(args: argparse.Namespace) -> int:
     from .fixed_eval import assert_forecast_flags, assert_manifest, assert_model_recorded, dev_ids
     from .public_calibration import assert_local_only, run_cache
@@ -283,6 +321,17 @@ def command_calibrate_eval_run(args: argparse.Namespace) -> int:
         }
         if args.grounded_weaknesses:
             fixed_stamp["grounded_weaknesses"] = True
+        from .hashing import sha256_bytes
+        from .model_exec import forecast_task_text, judgment_system_prompt
+
+        task = forecast_task_text(grounded_weaknesses=bool(args.grounded_weaknesses))
+        system = judgment_system_prompt("forecast")
+        fixed_stamp["task_sha256"] = sha256_bytes(task.encode("utf-8"))
+        fixed_stamp["system_sha256"] = sha256_bytes(system.encode("utf-8"))
+        fixed_stamp["score_path"] = "rank_score"
+        code_tree = _git_tree()
+        if code_tree:
+            fixed_stamp["code_tree"] = code_tree
     cache = assert_local_only(Path(args.cache))
     if fixed_stamp is not None:
         cache.mkdir(parents=True, exist_ok=True)
@@ -316,10 +365,16 @@ def command_calibrate_eval_run(args: argparse.Namespace) -> int:
             if not result["errors"] and not result["awaiting_judgment"]:
                 if scored_ids == only_ids:
                     fixed_stamp["run_state"] = "complete"
+                    fixed_stamp["completed_ids"] = sorted(scored_ids)
                     _atomic_write(stamp, json.dumps(fixed_stamp, indent=2, sort_keys=True) + "\n")
+                    _atomic_write(
+                        cache / "fixed-eval-completion.json",
+                        json.dumps(_completion_manifest(fixed_stamp), indent=2, sort_keys=True) + "\n",
+                    )
                 else:
                     result["errors"].append({"error": "fixed run did not score every requested paper"})
-            result = {**result, "fixed_eval": fixed_stamp}
+            printed = {key: value for key, value in fixed_stamp.items() if key != "completed_ids"}
+            result = {**result, "fixed_eval": printed}
     if result["awaiting_judgment"]:
         status = "awaiting_judgment"
         code = 3

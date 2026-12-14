@@ -87,6 +87,23 @@ def _holdout_papers() -> list[dict]:
     return rows
 
 
+def _formal_provenance(grounded: bool, forum_ids: list[str], *, run_id: str = "b" * 32) -> dict:
+    from autopaperreview.hashing import sha256_bytes
+    from autopaperreview.model_exec import forecast_task_text, judgment_system_prompt
+
+    task = forecast_task_text(grounded_weaknesses=grounded)
+    system = judgment_system_prompt("forecast")
+    return {
+        "code_tree": "c" * 40,
+        "completed_ids": list(forum_ids),
+        "run_id": run_id,
+        "run_state": "complete",
+        "score_path": "rank_score",
+        "system_sha256": sha256_bytes(system.encode("utf-8")),
+        "task_sha256": sha256_bytes(task.encode("utf-8")),
+    }
+
+
 def _score(cache: Path, forum_id: str, rank: float, ratings: list[int]) -> None:
     project = cache / "papers" / forum_id / "project"
     held = cache / "papers" / forum_id / "heldout"
@@ -353,18 +370,17 @@ class FixedEvalCommandTests(unittest.TestCase):
                 score = json.loads(path.read_text())
                 path.write_text(json.dumps({**score, "grounded_weaknesses": value}))
             file = cache / "fixed-eval-run.json"
-            self.assertEqual(run(), 0)  # Historical baseline without a stamp.
+            self.assertEqual(run(), 2)  # No stamp is not a formal pass.
             file.write_text(json.dumps(stamp))
-            self.assertEqual(run(), 0)  # Historical baseline with the original stamp.
+            self.assertEqual(run(), 2)  # Original stamp has no completion or task digest.
             score_flag(ids[0], True)
             self.assertEqual(run(), 2)  # Mixed arms.
             score_flag(ids[1], True)
             self.assertEqual(run(), 2)  # All experimental, previous baseline stamp.
             file.unlink()
-            self.assertEqual(run(), 0)  # Homogeneous rows assembled across workers without a stamp.
-            self.assertEqual(json.loads(output.read_text())["forecast_prompt"], "grounded-weaknesses")
+            self.assertEqual(run(), 2)  # Homogeneous rows still need a stamp.
             file.write_text(json.dumps({**stamp, "grounded_weaknesses": True}))
-            self.assertEqual(run(), 0)  # Matching legacy stamp without a run-state field.
+            self.assertEqual(run(), 2)  # Legacy stamp without a run id.
             complete = {**stamp, "grounded_weaknesses": True, "run_state": "complete", "run_id": "b" * 32}
             for invalid in ("{", "[]", "{}", json.dumps({**complete, "run_state": "incomplete"}),
                             json.dumps({**complete, "effort": "other"}), json.dumps({**complete, "grounded_weaknesses": 1}),
@@ -372,12 +388,14 @@ class FixedEvalCommandTests(unittest.TestCase):
                 with self.subTest(invalid=invalid):
                     file.write_text(invalid)
                     self.assertEqual(run(), 2)
-            file.write_text(json.dumps(complete))
+            file.write_text(json.dumps({**complete, **_formal_provenance(True, ids)}))
             self.assertEqual(run(), 0)
             reported = json.loads(output.read_text())
             self.assertEqual(reported["grounded_weaknesses_records"], 2)
             self.assertEqual(reported["fixed_run_id"], complete["run_id"])
             self.assertEqual(reported["forecast_prompt"], "grounded-weaknesses")
+            self.assertEqual(reported["confirmation"], "pass")
+            self.assertEqual(reported["provenance_coverage"], 1.0)
             score_flag(ids[1], "false")
             self.assertEqual(run(), 2)
 
@@ -465,8 +483,9 @@ class FixedEvalCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             cache = Path(temporary) / "cache"
             output = Path(temporary) / "out.json"
-            for index, forum_id in enumerate(dev_ids()):
-                _score(cache, forum_id, 1.0 + index / 10, [1, 3] if index % 2 == 0 else [8, 10])
+            ids = dev_ids()
+            for index, forum_id in enumerate(ids):
+                _score(cache, forum_id, 3.0 + (index % 7) * 0.5, [1, 3] if index % 2 == 0 else [8, 10])
             stderr = io.StringIO()
             with redirect_stderr(stderr), redirect_stdout(io.StringIO()):
                 code = rank_eval.main(
@@ -485,6 +504,21 @@ class FixedEvalCommandTests(unittest.TestCase):
                 )
             self.assertEqual(code, 2)
             self.assertIn("resamples", stderr.getvalue())
+            manifest = assert_manifest()
+            stamp = {
+                "cheap": True,
+                "coefficient_set": "apr-fusion-v1",
+                "content_sha256": manifest["content_sha256"],
+                "effort": "xhigh",
+                "fixed_set": "iclr-dev",
+                "holistic_mode": "forecast",
+                "holistic_samples": 1,
+                "model_id": "grok-4.7",
+                "related_work": "off",
+                "status": manifest["status"],
+                **_formal_provenance(False, ids),
+            }
+            (cache / "fixed-eval-run.json").write_text(json.dumps(stamp), encoding="utf-8")
             with redirect_stdout(io.StringIO()):
                 code = rank_eval.main(
                     [
@@ -506,6 +540,9 @@ class FixedEvalCommandTests(unittest.TestCase):
             self.assertEqual(saved["effort"], "xhigh")
             self.assertEqual(saved["content_sha256"], assert_manifest()["content_sha256"])
             self.assertEqual(saved["n"], 192)
+            self.assertEqual(saved["metrics"]["shipped"]["n"], 192)
+            self.assertEqual(saved["confirmation"], "pass")
+            self.assertEqual(saved["provenance_coverage"], 1.0)
             self.assertEqual(len({row["stratum"] for row in saved["rows"]}), 4)
 
     def test_baseline_cache_fills_missing_scores_and_rejects_a_mismatch(self) -> None:

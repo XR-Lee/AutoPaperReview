@@ -37,6 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from .adapters import digest_packet_text, load_review_adapter
 from .anchors import HOLISTIC_MODES, LOCKED_HOLISTIC_MODE, LOCKED_HOLISTIC_SAMPLES
 from .iclr_anonymize import anonymize_iclr_submission, own_arxiv_ids
+from .input_view import text_record
 from .pipeline import PipelineError, awaiting_requests, run_pipeline
 from .rating import snap_down
 from .rating_scales import (
@@ -161,6 +162,7 @@ class ScoreRow(BaseModel):
     weighted: float | None = None
     gate: float | None = None
     raw: float | None = None
+    coefficient_set: str | None = None
 
     @property
     def human_mean(self) -> float:
@@ -706,8 +708,10 @@ def summarize(rows: list[ScoreRow]) -> dict[str, Any]:
             return None
         return sum(values) / len(values)
 
-    return {
-        "coefficient_set": COEFFICIENT_SET,
+    label, verified, groups = _coefficient_label(rows)
+    report = {
+        "coefficient_set": label,
+        "coefficient_set_verified": verified,
         "fitted": False,
         "n": len(rows),
         "n_accept": len(accept_scores),
@@ -733,6 +737,33 @@ def summarize(rows: list[ScoreRow]) -> dict[str, Any]:
         "mae_rule": "mean absolute error of the venue bin against the mean official rating",
         "auc_rule": "Mann-Whitney AUC of the venue bin for accept versus reject",
     }
+    if groups is not None:
+        report["groups"] = groups
+    return report
+
+
+def _coefficient_label(
+    rows: list[ScoreRow],
+) -> tuple[str, bool, dict[str, dict[str, Any]] | None]:
+    """The formula the rows actually record.
+
+    A missing label stays ``unverified``. It is not filled in with the formula
+    this process would use. Mixed labels are grouped and are not one verified set.
+    """
+    labels = [row.coefficient_set for row in rows]
+    known = {item for item in labels if item}
+    if not known:
+        return "unverified", False, None
+    if len(known) > 1 or any(item is None for item in labels):
+        groups: dict[str, dict[str, Any]] = {}
+        for name in sorted(known):
+            subset = [row for row in rows if row.coefficient_set == name]
+            groups[name] = summarize(subset)
+        unknown = [row for row in rows if not row.coefficient_set]
+        if unknown:
+            groups["unverified"] = summarize(unknown)
+        return "mixed", False, groups
+    return next(iter(known)), True, None
 
 
 def _confusion_markdown(confusion: dict[str, Any]) -> str:
@@ -762,6 +793,11 @@ def render_report(rows: list[ScoreRow], metrics: dict[str, Any]) -> str:
         "# Public calibration report",
         "",
         f"Coefficient set: `{metrics['coefficient_set']}`.",
+        (
+            "The coefficient set is verified on every row."
+            if metrics.get("coefficient_set_verified") is True
+            else "The coefficient set is not verified. An unknown source is not labeled as the current formula."
+        ),
         "This report does not fit weights, caps, or bins. The declared formula is unchanged.",
         "",
         "## Metrics",
@@ -1550,6 +1586,15 @@ def _write_project(
     raw_manuscript = (destination / "manuscript.txt").read_text(encoding="utf-8")
     manuscript, _removed = anonymize_iclr_submission(raw_manuscript)
     (project / "manuscript.txt").write_text(manuscript, encoding="utf-8")
+    fetched = destination / "manuscript.raw.txt"
+    before = fetched.read_text(encoding="utf-8") if fetched.is_file() else raw_manuscript
+    _write_json(
+        project / "input_view.json",
+        {
+            "before_preprocess": text_record(before),
+            "after_preprocess": text_record(manuscript),
+        },
+    )
     pdf = destination / "manuscript.pdf"
     if pdf.is_file():
         shutil.copyfile(pdf, project / "manuscript.pdf")
@@ -1837,11 +1882,21 @@ def forecast_summary(panels: Any) -> list[dict[str, Any]]:
     return rows
 
 
-_MAIN_TEXT_KEYS = ("source_chars", "shown_chars", "cut")
+_MAIN_TEXT_KEYS = (
+    "source_chars",
+    "shown_chars",
+    "cut",
+    "source_sha256",
+    "shown_sha256",
+    "task_sha256",
+    "task_chars",
+    "system_sha256",
+    "system_chars",
+)
 
 
 def main_text_summary(record: Any) -> dict[str, Any]:
-    """The character counts and the cut kind of the main-text packet. Numbers and one word only."""
+    """Counts, the cut kind, and digests of the main-text packet. No manuscript text."""
     if not isinstance(record, dict):
         return {}
     return {key: record.get(key) for key in _MAIN_TEXT_KEYS if key in record}
@@ -2169,6 +2224,9 @@ def collect_rows(cache: Path) -> list[ScoreRow]:
                 weighted=score.get("weighted"),
                 gate=score.get("gate"),
                 raw=score.get("raw"),
+                coefficient_set=score.get("coefficient_set")
+                if isinstance(score.get("coefficient_set"), str) and score.get("coefficient_set")
+                else None,
             )
         )
     return rows
