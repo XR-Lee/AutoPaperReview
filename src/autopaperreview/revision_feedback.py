@@ -54,12 +54,15 @@ def _located(excerpt: str, manuscript: str) -> bool:
 
 
 def _text_span(excerpt: str, manuscript: str) -> tuple[int, int] | None:
-    from .model_exec import _resolve_span
+    spans = _text_spans(excerpt, manuscript)
+    return spans[0] if spans else None
 
-    located = _resolve_span(excerpt, manuscript, allow_fuzzy=False)
-    if located is None:
-        return None
-    return located[0], located[1]
+
+def _text_spans(excerpt: str, manuscript: str) -> list[tuple[int, int]]:
+    """Every non-fuzzy occurrence. The first hit is not the only one that can overlap."""
+    from .model_exec import faithful_quote_spans
+
+    return faithful_quote_spans(excerpt, manuscript)
 
 
 def _offset_span(excerpt: str, anchor) -> tuple[int, int] | None:
@@ -142,7 +145,10 @@ def no_change_audit(
         unlocated = False
         overlapped = False
         unverifiable = False
-        claim_span = _text_span(claim_text, manuscript) if manuscript is not None else _offset_span(claim_text, item.anchor)
+        claim_spans = _text_spans(claim_text, manuscript) if manuscript is not None else []
+        claim_span = claim_spans[0] if claim_spans else (
+            _offset_span(claim_text, item.anchor) if manuscript is None else None
+        )
         for evidence_id in cited:
             record = evidence[evidence_id]
             excerpt = (record.excerpt or "").strip()
@@ -152,11 +158,15 @@ def no_change_audit(
                 echo = True
                 continue
             if manuscript is not None:
-                support_span = _text_span(excerpt, manuscript)
-                if support_span is None or claim_span is None:
+                support_spans = _text_spans(excerpt, manuscript)
+                if not support_spans or not claim_spans:
                     unlocated = True
                     continue
-                if not _spans_are_independent(claim_span, support_span):
+                if any(
+                    not _spans_are_independent(left, right)
+                    for left in claim_spans
+                    for right in support_spans
+                ):
                     overlapped = True
                     continue
             elif _anchor_matches(package, record):
@@ -175,13 +185,13 @@ def no_change_audit(
                 unverifiable = True
                 continue
             support = True
-        if support:
-            supported.add(item.id)
-        elif overlapped:
+        if overlapped:
             problems.append(
                 f"{item.id}: the claim overlaps its own supporting excerpt. Quote the underlying "
                 "observation separately."
             )
+        elif support:
+            supported.add(item.id)
         elif echo:
             problems.append(f"{item.id}: the evidence excerpt is the claim itself")
         elif unverifiable and not unlocated:

@@ -211,6 +211,38 @@ class RevisionFeedbackTests(unittest.TestCase):
         self.assertEqual(packet["contributions"][0]["contribution_id"], "C1")
         self.assertEqual(packet["contributions"][0]["status"], "unverified")
 
+    def test_a_later_copy_contained_by_the_support_is_not_independent(self):
+        claim = "Alpha counts the blue blocks in one tray"
+        manuscript = (
+            "Alpha counts the blue blocks in one tray. "
+            "Beta records the red blocks on a second tray. "
+            "Later Alpha counts the blue blocks in one tray and those blocks were weighed."
+        )
+        support = "Later Alpha counts the blue blocks in one tray and those blocks were weighed."
+        package = _no_change_package(
+            claim_text=claim,
+            claim_excerpt=claim,
+            evidence=[_evidence("E-C1", support, manuscript, TEST_SHA256)],
+            evidence_ids=["E-C1"],
+        )
+        self.assertEqual(supported_contributions(package, manuscript=manuscript), set())
+        self.assertIn("overlaps", no_change_audit(package, manuscript=manuscript)[1][0])
+        contained_text = "Alpha counts the blue blocks in one tray and those blocks were weighed."
+        contained = _no_change_package(
+            claim_text=claim,
+            claim_excerpt=claim,
+            evidence=[_evidence("E-C1", contained_text, contained_text, TEST_SHA256)],
+            evidence_ids=["E-C1"],
+        )
+        self.assertEqual(supported_contributions(contained, manuscript=contained_text), set())
+        adjacent = _no_change_package(
+            claim_text=ALPHA,
+            claim_excerpt=ALPHA,
+            evidence=[_evidence("E-C1", BETA, MANUSCRIPT, TEST_SHA256)],
+            evidence_ids=["E-C1"],
+        )
+        self.assertEqual(supported_contributions(adjacent, manuscript=MANUSCRIPT), {"C1"})
+
     def test_same_sentence_group_partition_is_not_an_image_split_finding(self):
         text = (
             "Frames from one sample were randomly divided at image level, "

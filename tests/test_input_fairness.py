@@ -104,6 +104,59 @@ class AcknowledgementSectionTests(unittest.TestCase):
         self.assertIn("[1] A synthetic neighbor.", cleaned)
         self.assertEqual(anonymize_iclr_submission(cleaned)[0], cleaned)
 
+    def test_numbered_funding_sentences_stay_in_the_acknowledgement(self) -> None:
+        dropped = {
+            "numbered_results": (
+                f"Acknowledgements\n4. Results were supported by {GRANT}.\n\n"
+                "References\n[1] A synthetic neighbor.\n"
+            ),
+            "letter_experiments": (
+                f"Acknowledgements\nA. Experiments were funded by {GRANT}.\n\nMethods\n{SENTINEL}\n"
+            ),
+            "space_number": (
+                f"Acknowledgements\n4 Results were funded by {GRANT}.\n\nMethods\n{SENTINEL}\n"
+            ),
+            "identity_in_the_sentence": (
+                "Acknowledgements\n4. Results were supported by ada.example@nowhere.edu "
+                "at the University of North Nowhere.\n\nMethods\n" + SENTINEL + "\n"
+            ),
+            "inline_then_methods": (
+                f"The prelude stands. Acknowledgements. 4. Results were supported by {GRANT}.\n"
+                f"Methods\n{SENTINEL}\n"
+            ),
+        }
+        for name, body in dropped.items():
+            with self.subTest(name=name):
+                cleaned, _removed = anonymize_iclr_submission(_IDENTITY + body)
+                again, _removed_again = anonymize_iclr_submission(cleaned)
+                self.assertNotIn("SG-000", cleaned)
+                self.assertNotIn("nowhere.edu", cleaned)
+                self.assertNotIn("University of North Nowhere", cleaned)
+                self.assertEqual(residual_total(residual_markers(cleaned)), 0)
+                self.assertEqual(again, cleaned)
+                if "Methods" in body or "References" in body:
+                    self.assertTrue(SENTINEL in cleaned or "[1] A synthetic neighbor." in cleaned)
+        kept = {
+            "results_show": f"Acknowledgements\nWe thank {GRANT}.\n\n4. Results show that {SENTINEL}\n",
+            "were_consistent": (
+                f"Acknowledgements\nWe thank {GRANT}.\n\n4. Results were consistent with the toy.\n{SENTINEL}\n"
+            ),
+            "bare_results": f"Acknowledgements\nWe thank {GRANT}.\n\nResults\n{SENTINEL}\n",
+            "singular_result": f"Acknowledgements\nWe thank {GRANT}.\n\nResult\n{SENTINEL}\n",
+            "markdown_results": f"Acknowledgements\nWe thank {GRANT}.\n\n## Results\n{SENTINEL}\n",
+            "roman_results": f"Acknowledgements\nWe thank {GRANT}.\n\nIV Results\n{SENTINEL}\n",
+            "run_in": f"Acknowledgements\nWe thank {GRANT}.\n\n4. Results {SENTINEL}\n",
+        }
+        for name, body in kept.items():
+            with self.subTest(name=name):
+                cleaned, _removed = anonymize_iclr_submission(_IDENTITY + body)
+                again, _removed_again = anonymize_iclr_submission(cleaned)
+                self.assertIn(SENTINEL, cleaned)
+                self.assertNotIn("SG-000", cleaned)
+                self.assertIn("The method is described before the grant.", cleaned)
+                self.assertEqual(residual_total(residual_markers(cleaned)), 0)
+                self.assertEqual(again, cleaned)
+
 
 class VisibleInputTests(unittest.TestCase):
     def test_one_changed_character_blocks_the_same_input_claim(self) -> None:

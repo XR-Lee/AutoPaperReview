@@ -2238,7 +2238,7 @@ def _calibration_terminal(paper: Path) -> str:
     state = status.get("state")
     if state == "skipped":
         return "skipped"
-    if state == "abstained":
+    if state == "abstained" or status.get("abstained") is True:
         return "abstained"
     try:
         usable = _calibration_usable(score, paper / "heldout" / "human.json")
@@ -2261,12 +2261,10 @@ def calibration_eval_errors(cache: Path) -> int:
 def collect_rows(cache: Path) -> list[ScoreRow]:
     rows: list[ScoreRow] = []
     for score_path in sorted(cache.glob("papers/*/project/our_score.json")):
-        status = _read_status(score_path.parents[1])
-        if record_blocks_accuracy(status, None):
+        paper = score_path.parents[1]
+        if _calibration_terminal(paper) != "scored":
             continue
         score = json.loads(score_path.read_text(encoding="utf-8"))
-        if record_blocks_accuracy(status, score):
-            continue
         human_path = score_path.parents[1] / "heldout" / "human.json"
         human = json.loads(human_path.read_text(encoding="utf-8"))
         decision = human.get("decision")
