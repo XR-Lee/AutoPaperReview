@@ -19,7 +19,7 @@ from autopaperreview.models import (
     ReviewPackage,
     SourceRecord,
 )
-from autopaperreview.revision_feedback import revision_feedback, supported_contributions
+from autopaperreview.revision_feedback import no_change_audit, revision_feedback, supported_contributions
 from tests.support import TEST_SHA256, localized, make_artifact, make_issue
 
 
@@ -171,6 +171,45 @@ class RevisionFeedbackTests(unittest.TestCase):
             package, source_text=MANUSCRIPT, manuscript_sha=TEST_SHA256
         )
         self.assertFalse(unresolved)
+
+    def test_overlapping_support_is_not_independent_and_history_without_a_span_stays_unverified(self):
+        contained = _evidence("E-C1", "blue blocks", MANUSCRIPT, TEST_SHA256)
+        overlapping = _no_change_package(
+            claim_text=ALPHA,
+            claim_excerpt=ALPHA,
+            evidence=[contained],
+            evidence_ids=["E-C1"],
+        )
+        self.assertEqual(supported_contributions(overlapping, manuscript=MANUSCRIPT), set())
+        self.assertIn("overlaps", no_change_audit(overlapping, manuscript=MANUSCRIPT)[1][0])
+        anchored = _no_change_package(
+            claim_text=ALPHA,
+            claim_excerpt=ALPHA,
+            evidence=[_evidence("E-C1", BETA, MANUSCRIPT, TEST_SHA256)],
+            evidence_ids=["E-C1"],
+        )
+        self.assertEqual(supported_contributions(anchored), {"C1"})
+        historical = EvidenceRecord(
+            id="E-C1",
+            source_id="S1",
+            locator="page 1",
+            claim="A stored observation.",
+            excerpt=BETA,
+        )
+        package = _no_change_package(
+            claim_text=ALPHA,
+            claim_excerpt=ALPHA,
+            evidence=[historical],
+            evidence_ids=["E-C1"],
+        )
+        supported, problems = no_change_audit(package)
+        self.assertEqual(supported, set())
+        self.assertEqual(package.ledger_claims[0].metadata.get("verification"), "unverified")
+        self.assertTrue(any("unverified" in item for item in problems))
+        packet = revision_feedback(package)
+        self.assertEqual(len(packet["contributions"]), 1)
+        self.assertEqual(packet["contributions"][0]["contribution_id"], "C1")
+        self.assertEqual(packet["contributions"][0]["status"], "unverified")
 
     def test_same_sentence_group_partition_is_not_an_image_split_finding(self):
         text = (

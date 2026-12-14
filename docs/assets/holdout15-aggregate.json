@@ -133,6 +133,7 @@
       "spearman_ci": [0.389, 0.939],
       "auc": 0.8,
       "auc_ci": [0.5185185185185185, 1.0],
+      "auc_ci_source": "Exact paper-level bootstrap on docs/assets/holdout15-apr-scores.json key apr_grok47, via rank_metrics.bootstrap_interval statistic auc, 4000 resamples, seed 20261021. This is not the 3-decimal auc_ci recorded at ablation-aggregate.json holdout15_grok47 r11 forecast-k1.",
       "mae": 1.3302,
       "bias": -0.848,
       "cost_per_paper": 0.1135

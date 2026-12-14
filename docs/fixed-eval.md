@@ -33,7 +33,7 @@ A fixed-set model run uses the locked command:
 --cheap --holistic-mode forecast --holistic-samples 1 --related-work off --coefficient-set apr-fusion-v1
 ```
 
-The rank target is `rank_score`. The rank bootstrap is the paper-level linear percentile in `rank_metrics.py`: 4000 resamples, seed `20261021`, percentiles 0.025 and 0.975. The promotion contrast, once [PR #40](https://github.com/XR-Lee/AutoPaperReview/pull/40) is merged, is the paired stratified bootstrap in `benchmarks/promotion/paired_bootstrap.py` (4000 resamples, seed `20261029`) with these four tiers as strata.
+The rank target is `rank_score`. The rank bootstrap is the paper-level linear percentile in `rank_metrics.py`: 4000 resamples, seed `20261021`, percentiles 0.025 and 0.975. The promotion contrast is the paired stratified bootstrap in `benchmarks/promotion/paired_bootstrap.py` (4000 resamples, seed `20261029`) with these four tiers as strata. That bootstrap landed in [PR #40](https://github.com/XR-Lee/AutoPaperReview/pull/40) (`cursor/promotion-benchmark-v1-9a3c`), merged on 2026-10-30.
 
 `scripts/rank_eval.py` defaults to `--fixed-set iclr-dev`. It requires `--model-id` and `--effort` (short tokens of letters, digits, `.`, `_`, and `-`). It refuses a cache that does not contain every dev paper, and it refuses `--resamples` other than 4000. The gitignored JSON output records the model id, the effort, the manifest status, and the content digest. Stdout prints the same fields and does not print the paper list.
 
@@ -66,7 +66,7 @@ autopaperreview calibrate-eval run \
 
 Do not pass `--only-ids` with `--fixed-set iclr-dev`. The command writes `fixed-eval-run.json` in the cache with the model id, the effort, the status, and the content digest. A flag set other than forecast-k1 is refused before any paper is scored.
 
-`promotion_iclr_ids()` returns this dev list. PR #40 (`cursor/promotion-benchmark-v1-9a3c`) is not merged and is not copied into this branch. After it lands, its ICLR arm should call that function instead of drawing again.
+`promotion_iclr_ids()` returns this dev list. [PR #40](https://github.com/XR-Lee/AutoPaperReview/pull/40) (`cursor/promotion-benchmark-v1-9a3c`) merged on 2026-10-30. The promotion ICLR arm scores this locked list. It does not draw again.
 
 ## Private holdout
 

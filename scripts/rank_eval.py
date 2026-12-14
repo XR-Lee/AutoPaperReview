@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -29,7 +30,15 @@ from autopaperreview.model_exec import forecast_task_text, judgment_system_promp
 from autopaperreview.proposal.data import require_distinct_output
 from autopaperreview.proposal.file_io import local_output, protected_output, read_text, write_text
 from autopaperreview.public_calibration import assert_local_only
-from autopaperreview.rank_metrics import RankScoreError, candidate_table, format_interval, locked_rank_score
+from autopaperreview.rank_metrics import (
+    TIER_ORDER,
+    RankScoreError,
+    candidate_table,
+    format_interval,
+    locked_rank_score,
+    tier_decision_structure,
+    tier_rank_report,
+)
 
 _PROVENANCE_FIELDS = (
     "model_id",
@@ -304,6 +313,52 @@ def _load_ids(path: Path | None, split: str | None) -> set[str] | None:
     raise SystemExit("id file must be a list or an object of lists")
 
 
+def tier_diagnostics_for_records(records: list[dict], names: tuple[str, ...] | list[str], score_of) -> dict | None:
+    """Between-tier and within-tier diagnostics when every row is one of the four tiers.
+
+    Rows with a missing or non-finite score stay out of that score's rank block
+    and are counted in ``n_missing_score``. The structure block uses every row.
+    A cache that is not stratified into the four tiers returns None.
+    """
+    tier_names = [str(record.get("stratum") or "") for record in records]
+    if not tier_names or any(name not in TIER_ORDER for name in tier_names):
+        return None
+    decision_labels = [1 if record.get("accept") else 0 for record in records]
+    by_score: dict[str, dict] = {}
+    for name in names:
+        kept_scores: list[float] = []
+        kept_outcomes: list[float] = []
+        kept_tiers: list[str] = []
+        kept_labels: list[int] = []
+        missing = 0
+        for record, label, tier in zip(records, decision_labels, tier_names, strict=True):
+            value = score_of(record, name)
+            numeric = None
+            if value is not None:
+                try:
+                    numeric = float(value)
+                except (TypeError, ValueError):
+                    numeric = None
+            if numeric is None or not math.isfinite(numeric):
+                missing += 1
+                continue
+            kept_scores.append(numeric)
+            kept_outcomes.append(float(record["human_mean"]))
+            kept_tiers.append(tier)
+            kept_labels.append(label)
+        if kept_scores:
+            score_report: dict = tier_rank_report(kept_scores, kept_outcomes, kept_tiers, kept_labels)
+        else:
+            score_report = {"n": 0}
+        score_report["n_missing_score"] = missing
+        score_report["n_records"] = len(records)
+        by_score[name] = score_report
+    return {
+        "structure": tier_decision_structure(tier_names, decision_labels),
+        "by_score": by_score,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="rank metrics for a local calibration cache")
     parser.add_argument("--cache", required=True)
@@ -536,6 +591,9 @@ def _run(args, output):
     if grounded_count:
         body["grounded_weaknesses_records"] = grounded_count
         body["forecast_prompt"] = "grounded-weaknesses" if grounded_count == len(records) else "mixed"
+    diagnostics = tier_diagnostics_for_records(records, names, score_of)
+    if diagnostics is not None:
+        body["tier_diagnostics"] = diagnostics
     write_text(output, json.dumps(body, ensure_ascii=False, indent=2) + "\n")
     print(f"preregistered={LOCKED_CANDIDATE}")
     if fixed_meta is not None:
@@ -552,6 +610,15 @@ def _run(args, output):
         print(
             f"{name}\tSpearman {format_interval(intervals['spearman'])}\t"
             f"AUC {format_interval(intervals['auc'])}"
+        )
+    structure = (body.get("tier_diagnostics") or {}).get("structure")
+    if structure:
+        auc = structure.get("tier_diagnostic_auc")
+        auc_text = "undefined" if not isinstance(auc, (int, float)) else f"{float(auc):.5f}"
+        print(
+            f"tier_structure pairs={structure['pos_neg_pairs']} "
+            f"same_tier_pairs={structure['same_tier_pairs']} "
+            f"tier_diagnostic_auc={auc_text}"
         )
     if chosen:
         print(f"selected={chosen}")

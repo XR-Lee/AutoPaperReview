@@ -13,6 +13,7 @@ import statistics
 from typing import Any, Sequence
 
 from autopaperreview.public_calibration import kendall_tau, nearest_bin, roc_auc, spearman
+from autopaperreview.rank_metrics import tier_decision_structure, tier_rank_report
 from autopaperreview.rubrics import ICLR_BINS
 
 from .paired_bootstrap import RESAMPLES, SEED, linear_percentile, stratified_indexes
@@ -300,6 +301,38 @@ def adjacent_aucs(scores: Sequence[float], tiers: Sequence[str]) -> dict[str, fl
                 selected_labels.append(0)
         found[f"{low} vs {high}"] = roc_auc(selected_scores, selected_labels) if selected_scores else None
     return found
+
+
+def tier_diagnostics(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Structure of the tiers plus rank diagnostics for rows that already have a score.
+
+    ``structure`` uses only ``tier`` and ``decision``. It does not read a model
+    score. ``rank`` uses global average ranks for the covariance split. The
+    per-tier Spearman values are listed separately and are not averaged into
+    that split. Rows without ``rank_score`` stay in the structure and stay out
+    of the rank block.
+    """
+    eligible = [
+        row for row in rows
+        if row.get("tier") and row.get("decision") in {"accept", "reject"}
+    ]
+    structure = tier_decision_structure(
+        [str(row["tier"]) for row in eligible],
+        [1 if row["decision"] == "accept" else 0 for row in eligible],
+    )
+    scored = [
+        row for row in eligible
+        if row.get("rank_score") is not None and row.get("human_mean") is not None
+    ]
+    rank = None
+    if scored:
+        rank = tier_rank_report(
+            [float(row["rank_score"]) for row in scored],
+            [float(row["human_mean"]) for row in scored],
+            [str(row["tier"]) for row in scored],
+            [1 if row["decision"] == "accept" else 0 for row in scored],
+        )
+    return {"n_rows": len(rows), "n_eligible": len(eligible), "n_scored": len(scored), "structure": structure, "rank": rank}
 
 
 def constant_mae(means: Sequence[float], prediction: float) -> float:
