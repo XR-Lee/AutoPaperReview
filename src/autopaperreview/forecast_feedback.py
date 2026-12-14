@@ -1,6 +1,5 @@
 """Author-facing feedback from the optional grounded forecast review."""
 
-import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,22 +15,26 @@ After both diagnoses are written, add one short fix to the last weakness only. T
 
 
 def locate_weakness(weakness: str, manuscript: str, shown_source: str) -> tuple[str, int, int] | None:
-    """Return the comment and its unique source offsets, allowing whitespace changes."""
+    """Return the comment and its unique source offsets, allowing whitespace changes.
+
+    A quote that drops a sign, decimal, percent, exponent, comparison, or unit
+    does not resolve. The same numeric literals must occur once in the manuscript
+    and at least once in the text the reviewer was shown.
+    """
     comment, marker, tail = weakness.partition("<quote>")
     excerpt, closing, rest = tail.partition("</quote>")
     words = excerpt.split()
     if not (comment.strip() and marker and words and closing) or rest.strip() not in {"", "."}:
         return None
-    text = r"\s+".join(re.escape(word) for word in words)
-    left = r"(?<!\w)" if words[0][0].isalnum() else ""
-    right = r"(?!\w)" if words[-1][-1].isalnum() else ""
-    pattern = re.compile(left + text + right)
-    if not pattern.search(shown_source):
+    from .model_exec import faithful_quote_spans
+
+    if not faithful_quote_spans(excerpt, shown_source):
         return None
-    match = pattern.search(manuscript)
-    if match is None or pattern.search(manuscript, match.start() + 1):
+    spans = faithful_quote_spans(excerpt, manuscript)
+    if len(spans) != 1:
         return None
-    return " ".join(comment.split()), match.start(), match.end()
+    start, end = spans[0]
+    return " ".join(comment.split()), start, end
 
 
 def _quoted(weakness: str) -> bool:

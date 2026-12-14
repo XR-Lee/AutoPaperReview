@@ -373,6 +373,8 @@ APR's bars use the rank-only `forecast-k1`. Error bars are 95% paper-level boots
 
 These are the release numbers for a finished manuscript. They use locked `forecast-k1`: one sample, three seats, rank = clamped mean expected rating. The candidate is this release's code with `--grounded-weaknesses`. The comparison arm is the previous main without that flag. Differences are candidate minus that arm. Intervals are a paired stratified bootstrap: 4000 resamples, seed `20261029`, percentiles 0.025 and 0.975. The gate reports do not publish a separate interval around each absolute Spearman. An interval that contains zero is not a change under the promotion rule. Rank MAE is better when its interval lies entirely below zero. Neither report names a paper, a title, or a per-paper score. Venue-bin tables and the protocol are in [docs/metrics.md](docs/metrics.md).
 
+These tables are tag `0.1.11` dated 2026-11-25. They are not a measurement of current `pre-release`, and they are not a measurement of `main` after that tag. Promotion [#93](https://github.com/XR-Lee/AutoPaperReview/pull/93) on 2026-12-03 skipped Gate 2.
+
 **Gate 1, locked dev set, n=192.** Model grok-4.7, reasoning effort xhigh, 2026-11-25. Four tiers of 48. Parse failures 0. Pipeline failures 0. Status PASS. Report: [benchmarks/promotion/reports/2026-11-25-gate1-grok192-candidate-vs-main.md](benchmarks/promotion/reports/2026-11-25-gate1-grok192-candidate-vs-main.md).
 
 | Metric | This release | Previous main | Difference | 95% interval |
@@ -654,6 +656,7 @@ The network policy is a declaration that the runner enforces on stage metadata. 
 **Venue score and benchmark**
 
 - The release rank is Gate 1 (grok-4.7, n=192, 2026-11-25) and Gate 2 (claude-opus-5-5, n=24, 2026-11-25). Gate 1 rank MAE is better than the previous main. The other primary rank intervals on Gate 1 contain zero. Every primary rank interval on Gate 2 contains zero. Gate 2 accept/reject AUC is 1.0000 on 24 papers (8 accepts and 16 rejects).
+- Tag `0.1.11` (2026-11-25) holds the Gate 1 and Gate 2 reports. Promotion #93 on 2026-12-03 skipped Gate 2. Those reports are not current `pre-release` evidence and they are not later `main` evidence.
 - Both gates score one forecast call. They do not measure the seven-dimension review, the fatal labels, or the annotated PDF. `--grounded-weaknesses` changes the written weaknesses. On Gate 1 it does not move Spearman, Kendall, or AUC outside an interval that contains zero.
 - The proposal figure is a within-sample association on stratified cohorts. It is not the shipped `proposal_audit_v1` path. On ClaimNov later-realized 50, originality collapses to or-6 on 49 of 50 ([issue #33](https://github.com/XR-Lee/AutoPaperReview/issues/33)).
 - The 15-paper table scores one rank-only forecast call. It doesn't measure the written review, the dimension bands, the fatal labels, or the annotated PDF. The decision-bin venue rating was not the number compared with humans. A full review costs considerably more than the USD/paper column shows.

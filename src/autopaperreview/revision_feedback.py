@@ -50,9 +50,36 @@ def no_change_claim_is_grounded(claim) -> bool | None:
 
 
 def _located(excerpt: str, manuscript: str) -> bool:
+    return _text_span(excerpt, manuscript) is not None
+
+
+def _text_span(excerpt: str, manuscript: str) -> tuple[int, int] | None:
     from .model_exec import _resolve_span
 
-    return _resolve_span(excerpt, manuscript, allow_fuzzy=False) is not None
+    located = _resolve_span(excerpt, manuscript, allow_fuzzy=False)
+    if located is None:
+        return None
+    return located[0], located[1]
+
+
+def _offset_span(excerpt: str, anchor) -> tuple[int, int] | None:
+    from .models import AnchorKind
+
+    if (
+        anchor is None
+        or anchor.kind != AnchorKind.text_offset
+        or anchor.start is None
+        or anchor.end is None
+        or not anchor.excerpt
+        or passage_key(anchor.excerpt) != passage_key(excerpt)
+    ):
+        return None
+    return anchor.start, anchor.end
+
+
+def _spans_are_independent(left: tuple[int, int], right: tuple[int, int]) -> bool:
+    """True when the spans do not contain or overlap each other. Touching edges are independent."""
+    return right[1] <= left[0] or left[1] <= right[0]
 
 
 def _anchor_matches(package: ReviewPackage, record) -> bool:
@@ -113,6 +140,9 @@ def no_change_audit(
         support = False
         echo = False
         unlocated = False
+        overlapped = False
+        unverifiable = False
+        claim_span = _text_span(claim_text, manuscript) if manuscript is not None else _offset_span(claim_text, item.anchor)
         for evidence_id in cited:
             record = evidence[evidence_id]
             excerpt = (record.excerpt or "").strip()
@@ -122,17 +152,42 @@ def no_change_audit(
                 echo = True
                 continue
             if manuscript is not None:
-                if not _located(excerpt, manuscript):
+                support_span = _text_span(excerpt, manuscript)
+                if support_span is None or claim_span is None:
                     unlocated = True
                     continue
-            elif not _anchor_matches(package, record):
-                unlocated = True
+                if not _spans_are_independent(claim_span, support_span):
+                    overlapped = True
+                    continue
+            elif _anchor_matches(package, record):
+                support_span = _offset_span(excerpt, record.anchor)
+                if (
+                    claim_span is not None
+                    and support_span is not None
+                    and not _spans_are_independent(claim_span, support_span)
+                ):
+                    overlapped = True
+                    continue
+                if support_span is None:
+                    unverifiable = True
+                    continue
+            else:
+                unverifiable = True
                 continue
             support = True
         if support:
             supported.add(item.id)
+        elif overlapped:
+            problems.append(
+                f"{item.id}: the claim overlaps its own supporting excerpt. Quote the underlying "
+                "observation separately."
+            )
         elif echo:
             problems.append(f"{item.id}: the evidence excerpt is the claim itself")
+        elif unverifiable and not unlocated:
+            item.metadata["verification"] = "unverified"
+            item.metadata["audit"] = "unverified"
+            problems.append(f"{item.id}: no verifiable span; kept unverified")
         elif unlocated:
             problems.append(f"{item.id}: the supporting excerpt is not in this manuscript")
         else:

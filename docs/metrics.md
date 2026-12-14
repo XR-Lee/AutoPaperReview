@@ -1,8 +1,10 @@
 # Published metrics
 
-Release `0.1.11`, dated 2026-11-25. These are the numbers this release reports. The review code and the prompts are the promoted tree `c82aeeb` except `__version__`. Gate 1 and Gate 2 already passed on that review code. This page does not retune a prompt, a coefficient, or a scoring path.
+Release `0.1.11`, dated 2026-11-25. These are the numbers that tag reports. The review code and the prompts are the promoted tree `c82aeeb` except `__version__`. Gate 1 and Gate 2 already passed on that review code. This page does not retune a prompt, a coefficient, or a scoring path.
 
-The earlier 15-paper public comparison stays in the [README](../README.md#benchmark-scope). It is not the release number.
+The tag, `main`, and `pre-release` are different trees. A number in this file is evidence about tag `0.1.11`, not about current `pre-release` HEAD and not about `main` after that tag. Promotion [#93](https://github.com/XR-Lee/AutoPaperReview/pull/93) (2026-12-03) skipped Gate 2 by owner decision. The Gate 1 and Gate 2 tables below are the 2026-11-25 reports only.
+
+The earlier 15-paper public comparison stays in the [README](../README.md#benchmark-scope). It is not the release number. Each headline below names the report that holds it.
 
 No table here names a paper, a title, a forum id, or a per-paper score. The private holdout ids are not in the repository.
 

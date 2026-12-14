@@ -1522,6 +1522,50 @@ class ExcerptMatchTests(unittest.TestCase):
                 self.assertIsNotNone(anchor)
                 self.assertEqual(source[anchor.start:anchor.end], literal)
 
+    def test_truncated_sign_decimal_percent_exponent_comparison_and_unit_do_not_verify(self) -> None:
+        truncated = (
+            ("1.2", "The gap is -1.2 points in the tray."),
+            ("1.2", "The gap is −1.2 points in the tray."),
+            ("2", "The value is 2.5 units in the tray."),
+            (".5", "The value is 1.5 units in the tray."),
+            ("95", "Coverage reached 95% of the tiles."),
+            ("95", "Coverage reached 95 percent of the tiles."),
+            ("1.2", "The rate is 1.2e-3 per trial."),
+            ("1.2e", "The rate is 1.2e-3 per trial."),
+            ("0.05", "The threshold is < 0.05 for the test."),
+            ("10", "The cutoff is >= 10 for the tray."),
+            ("10", "The mass is 10 kg on the scale."),
+            ("5", "The delay is 5 ms in the loop."),
+        )
+        successes = 0
+        for excerpt, source in truncated:
+            anchor = locate_excerpt(excerpt, manuscript=source, manuscript_sha="a" * 64, snapshots=[])
+            if anchor is not None:
+                successes += 1
+        self.assertEqual(successes, 0, f"truncated values verified: {successes} of {len(truncated)}")
+
+    def test_complete_numeric_literals_and_whitespace_variants_verify(self) -> None:
+        pairs = (
+            ("-1.2", "The gap is -1.2 points in the tray."),
+            ("−1.2", "The gap is −1.2 points in the tray."),
+            ("2.5", "The value is 2.5 units in the tray."),
+            ("95%", "Coverage reached 95% of the tiles."),
+            ("95 %", "Coverage reached 95% of the tiles."),
+            ("95 percent", "Coverage reached 95 percent of the tiles."),
+            ("95percent", "Coverage reached 95 percent of the tiles."),
+            ("1.2e-3", "The rate is 1.2e-3 per trial."),
+            ("1.2e-3", "The rate is 1.2e - 3 per trial."),
+            ("< 0.05", "The threshold is <  0.05 for the test."),
+            (">= 10", "The cutoff is >=10 for the tray."),
+            ("10 kg", "The mass is 10\nkg on the scale."),
+            ("5 ms", "The delay is 5 ms in the loop."),
+            ("18 clay", "Setup.\n18 clay markers are counted."),
+        )
+        for excerpt, source in pairs:
+            with self.subTest(excerpt=excerpt):
+                anchor = locate_excerpt(excerpt, manuscript=source, manuscript_sha="a" * 64, snapshots=[])
+                self.assertIsNotNone(anchor)
+
     def test_fuzzy_evidence_keeps_values_comparisons_and_negation(self) -> None:
         for written, quoted in (
             ("0.125", "0.152"),

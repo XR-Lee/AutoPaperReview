@@ -5,7 +5,14 @@ from __future__ import annotations
 import unittest
 
 from autopaperreview.export_gate import ExportGateParams, export_gate_errors
-from autopaperreview.models import EvidenceRecord, ReviewClaim, ReviewClaimKind, ReviewPackage, SourceRecord
+from autopaperreview.models import (
+    EvidenceRecord,
+    ReviewClaim,
+    ReviewClaimKind,
+    ReviewPackage,
+    RouteKind,
+    SourceRecord,
+)
 from autopaperreview.readability import first_read_gate_errors
 
 from tests.support import localized, make_artifact, make_issue
@@ -93,3 +100,84 @@ class ClosedDecisionGateTests(unittest.TestCase):
         open_issue = make_issue(id="I-open", impact=localized("x"))
         required = first_read_gate_errors(_package(open_issue), min_explanation_chars=40)
         self.assertTrue(any("I-open" in item for item in required))
+
+    def test_evidence_cited_only_by_a_closed_issue_does_not_pass_the_figure_gate(self) -> None:
+        figure = "Figure 4 plots the curve for the synthetic tray."
+        source = SourceRecord(id="S1", kind="manuscript", title="Manuscript", locator="manuscript")
+        record = EvidenceRecord(
+            id="E-fig",
+            source_id="S1",
+            locator="page 4",
+            claim="The panel shows the curve.",
+            excerpt=figure,
+        )
+        params = ExportGateParams(min_figure_citations=1)
+
+        def packaged(*issues, claims=()):
+            return ReviewPackage(
+                project_id="figure-cite",
+                manuscript=make_artifact(),
+                sources=[source],
+                evidence=[record],
+                issues=list(issues),
+                claims=list(claims),
+            )
+
+        closed = make_issue(
+            id="I-closed", decision="rejected", evidence_ids=["E-fig"], location="Results"
+        )
+        superseded = make_issue(
+            id="I-old", decision="superseded", evidence_ids=["E-fig"], location="Results"
+        )
+        for issue in (closed, superseded):
+            with self.subTest(decision=issue.decision):
+                package = packaged(issue)
+                errors = export_gate_errors(package, params)
+                self.assertTrue(any("figure/table" in item for item in errors))
+                self.assertEqual(package.evidence[0].id, "E-fig")
+                visual = export_gate_errors(
+                    package,
+                    ExportGateParams(require_page_image_on_visual=True),
+                    route_kinds=(RouteKind.visual,),
+                )
+                self.assertFalse(any("Figure 4" in item for item in visual))
+                required = export_gate_errors(
+                    package,
+                    ExportGateParams(require_figures_if_visual_route=True),
+                    route_kinds=(RouteKind.visual,),
+                )
+                self.assertTrue(any("at least 1" in item for item in required))
+
+        open_issue = make_issue(id="I-open", evidence_ids=["E-fig"], location="Results")
+        accepted = make_issue(
+            id="I-yes", decision="accepted", evidence_ids=["E-fig"], location="Results"
+        )
+        claim = ReviewClaim(
+            id="K1",
+            kind=ReviewClaimKind.comment,
+            text=localized("The curve is shown."),
+            evidence_ids=["E-fig"],
+            source_ids=["S1"],
+        )
+        for package in (
+            packaged(closed, open_issue),
+            packaged(closed, accepted),
+            packaged(closed, claims=(claim,)),
+        ):
+            errors = export_gate_errors(package, params)
+            self.assertFalse(any("figure/table" in item for item in errors))
+        shared_visual = export_gate_errors(
+            packaged(closed, open_issue),
+            ExportGateParams(require_page_image_on_visual=True),
+            route_kinds=(RouteKind.visual,),
+        )
+        self.assertTrue(any("Figure 4" in item for item in shared_visual))
+        unreferenced = ReviewPackage(
+            project_id="figure-cite",
+            manuscript=make_artifact(),
+            sources=[source],
+            evidence=[record],
+        )
+        self.assertFalse(
+            any("figure/table" in item for item in export_gate_errors(unreferenced, params))
+        )

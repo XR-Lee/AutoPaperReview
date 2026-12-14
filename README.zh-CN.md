@@ -372,6 +372,8 @@ coefficient_set = "apr-fusion-v1"
 
 这些是本版本对完整稿件公布的数字。用的是锁定的 `forecast-k1`：一次抽样、三个席位，排序分是期望评分的均值，并限制在量表两端之内。候选是本版本的代码，加上 `--grounded-weaknesses`。对照是上一版 main，没有这个开关。差值是候选减去对照。区间是配对的分层自助法：重抽样 4000 次，种子 `20261029`，分位数 0.025 和 0.975。门禁报告没有给每个绝对 Spearman 单独再做一个区间。区间包含零，按晋升规则就不算变化。排序分的 MAE 只有在整个区间都低于零时才算变好。两份报告都不写论文、标题或单篇分数。会议档的表和协议见 [docs/metrics.md](docs/metrics.md)。
 
+这些表属于标签 `0.1.11`，日期是 2026-11-25。它们不是当前 `pre-release` 的测量，也不是该标签之后 `main` 的测量。2026-12-03 的晋升 [#93](https://github.com/XR-Lee/AutoPaperReview/pull/93) 跳过了 Gate 2。
+
 **Gate 1，锁定的开发集，n=192。** 模型 grok-4.7，推理 effort xhigh，2026-11-25。四个分层各 48 篇。解析失败 0。流水线失败 0。状态 PASS。报告：[benchmarks/promotion/reports/2026-11-25-gate1-grok192-candidate-vs-main.md](benchmarks/promotion/reports/2026-11-25-gate1-grok192-candidate-vs-main.md)。
 
 | 指标 | 本版本 | 上一版 main | 差值 | 95% 区间 |
@@ -653,6 +655,7 @@ CI 跑的就是 `python3 scripts/check_confidentiality.py` 这项检查。如果
 **评分与基准**
 
 - 本版本公布的排序分是 Gate 1（grok-4.7，n=192，2026-11-25）和 Gate 2（claude-opus-5-5，n=24，2026-11-25）。Gate 1 的排序 MAE 比上一版 main 更好。Gate 1 上另外几项主要排序指标的区间都包含零。Gate 2 上每一项主要排序指标的区间都包含零。Gate 2 的录用/拒稿 AUC 在 24 篇上是 1.0000（8 篇录用、16 篇拒稿）。
+- 标签 `0.1.11`（2026-11-25）保存 Gate 1 和 Gate 2 的报告。2026-12-03 的晋升 #93 跳过了 Gate 2。这些报告不是当前 `pre-release` 的证据，也不是之后 `main` 的证据。
 - 两道门都只评一次 forecast 调用。它们不衡量七维审稿、致命标签或带批注的 PDF。`--grounded-weaknesses` 改变写出来的不足。在 Gate 1 上，它没有把 Spearman、Kendall 或 AUC 移出包含零的区间。
 - 提案图是分层队列上的样本内关联。它不是随版本发布的 `proposal_audit_v1` 路径。在 ClaimNov later-realized 50 上，原创性在 50 篇里有 49 篇塌到 or-6（[issue #33](https://github.com/XR-Lee/AutoPaperReview/issues/33)）。
 - 15 篇的表来自一次只算排序分的 forecast 调用，不衡量写出来的审稿、维度分数、致命标签或带批注的 PDF。和人类评分比较的也不是决策档对应的会议评分。完整审稿比「美元 / 篇」那一列贵得多。

@@ -28,6 +28,40 @@ class ForecastFeedbackTests(unittest.TestCase):
                 self.assertIsNone(locate_weakness(f"{comment} <quote>{excerpt}</quote>", source, shown))
         self.assertIsNone(locate_weakness(comment, source, shown))
 
+    def test_a_truncated_numeric_affix_is_not_a_located_quote(self):
+        comment = "State the recorded value."
+        truncated = (
+            ("1.2", "The gap is -1.2 points in the tray."),
+            ("1.2", "The gap is −1.2 points in the tray."),
+            ("2", "The value is 2.5 units in the tray."),
+            ("95", "Coverage reached 95% of the tiles."),
+            ("95", "Coverage reached 95 percent of the tiles."),
+            ("1.2", "The rate is 1.2e-3 per trial."),
+            ("1.2e", "The rate is 1.2e-3 per trial."),
+            ("0.05", "The threshold is < 0.05 for the test."),
+            ("10", "The cutoff is >= 10 for the tray."),
+            ("10", "The mass is 10 kg on the scale."),
+            ("5", "The delay is 5 ms in the loop."),
+        )
+        successes = 0
+        for excerpt, source in truncated:
+            located = locate_weakness(f"{comment} <quote>{excerpt}</quote>", source, source)
+            if located is not None:
+                successes += 1
+        self.assertEqual(successes, 0, f"truncated weakness quotes verified: {successes} of {len(truncated)}")
+        kept = (
+            ("-1.2", "The gap is -1.2 points in the tray."),
+            ("95%", "Coverage reached 95 % of the tiles."),
+            ("95 percent", "Coverage reached 95percent of the tiles."),
+            ("1.2e-3", "The rate is 1.2e - 3 per trial."),
+            ("< 0.05", "The threshold is <  0.05 for the test."),
+            ("10 kg", "The mass is 10\nkg on the scale."),
+            ("18 clay markers are counted", "Setup.\n18 clay markers are\ncounted."),
+        )
+        for excerpt, source in kept:
+            with self.subTest(excerpt=excerpt):
+                self.assertIsNotNone(locate_weakness(f"{comment} <quote>{excerpt}</quote>", source, source))
+
     def test_a_diagnosis_without_a_quote_is_kept_and_a_bad_quote_is_not(self):
         source = "Setup.\n18 clay markers are counted.\n"
         shown = source

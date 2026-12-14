@@ -40,7 +40,7 @@ Shipped, and no longer the next slice:
 - v0.1.7–0.1.8: declared ICLR rating `apr-iclr-cap-v1`, page renders, format check, visual inspect, AAAI-27 profile.
 - v0.1.9: related-work search and retrieval caps. The confidentiality check landed in that same release.
 - v0.1.10: OpenAI-compatible adapter, report-only `calibrate-eval`, `apr-iclr-cap-v2` (with `math.fsum` so Python 3.11 snaps the same bins as 3.12 and 3.13), the fusion rank now locked to `forecast-k1`, and manuscript PDF annotation. PydanticAI is still not an adapter.
-- v0.1.11: published Gate 1 and Gate 2 metrics, the proposal-review figure, and the version string. Prompts are unchanged. The proposal-review harness is not merged.
+- v0.1.11 (tag, 2026-11-25): published Gate 1 and Gate 2 metrics, the proposal-review figure, and the version string. Prompts are unchanged. At that tag the proposal-review harness was not merged. On current `pre-release` the harness is in the tree and is still unreleased. Promotion [#93](https://github.com/XR-Lee/AutoPaperReview/pull/93) (2026-12-03) skipped Gate 2 by owner decision. Those Gate 1 and Gate 2 numbers are not evidence about later `main` or about `pre-release`.
 
 Still open after 0.1.11:
 

@@ -103,6 +103,46 @@ def _gating_issues(package: ReviewPackage) -> list[ReviewIssue]:
     return [issue for issue in package.issues if issue.decision not in CLOSED_REVIEW_DECISIONS]
 
 
+def _live_evidence_ids(package: ReviewPackage) -> set[str]:
+    """Evidence cited by an open or accepted issue, or by any record that is not a closed issue."""
+    live: set[str] = set()
+    for issue in _gating_issues(package):
+        live.update(issue.evidence_ids)
+    for claim in package.claims:
+        live.update(claim.evidence_ids)
+    for item in package.ledger_claims:
+        live.update(item.in_paper_evidence_ids)
+    for score in package.dimension_scores:
+        live.update(score.evidence_ids)
+    if package.overall_score is not None:
+        live.update(package.overall_score.evidence_ids)
+    for item in package.venue_conclusions:
+        live.update(item.evidence_ids)
+    for item in package.integrity_records:
+        live.update(item.evidence_ids)
+    for item in package.novelty_assessments:
+        live.update(item.evidence_ids)
+    for item in package.visual_findings:
+        live.update(item.evidence_ids)
+    for item in package.cap_exemptions:
+        live.update(item.decision_basis_evidence_ids)
+    return live
+
+
+def _closed_only_evidence_ids(package: ReviewPackage) -> set[str]:
+    """Evidence cited by a rejected or superseded issue and by nothing still in force.
+
+    The record stays in the package. It does not count as a figure citation and
+    does not by itself trigger a visual-finding requirement. Evidence shared with
+    an open issue, an accepted issue, or another live record still counts.
+    """
+    closed: set[str] = set()
+    for issue in package.issues:
+        if issue.decision in CLOSED_REVIEW_DECISIONS:
+            closed.update(issue.evidence_ids)
+    return closed - _live_evidence_ids(package)
+
+
 def _cited_figures(package: ReviewPackage) -> set[str]:
     parts: list[str] = []
     for issue in _gating_issues(package):
@@ -110,7 +150,10 @@ def _cited_figures(package: ReviewPackage) -> set[str]:
         parts.append(issue.evidence.primary)
         if issue.anchor is not None:
             parts.append(issue.anchor.display)
+    ignored = _closed_only_evidence_ids(package)
     for record in package.evidence:
+        if record.id in ignored:
+            continue
         parts.append(record.locator)
         parts.append(record.claim)
         if record.excerpt:

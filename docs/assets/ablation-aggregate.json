@@ -77,7 +77,8 @@
       "auc_ci": [
         0.537,
         1.0
-      ]
+      ],
+      "auc_ci_source": "3-decimal interval recorded with this r11 forecast-k1 row. It is not the exact bootstrap interval at holdout15-aggregate.json APR_main_r11_forecast_k1.holdout_grok47.auc_ci."
     }
   },
   "holdout_opus55": {
