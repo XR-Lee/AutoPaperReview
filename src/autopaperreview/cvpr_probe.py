@@ -156,6 +156,8 @@ def decop_accuracy(choices: list[str], answers: list[str]) -> dict[str, Any]:
             "scored": 0,
             "error_count": 0,
             "error_rate": 0.0,
+            "planned": 0,
+            "balanced": True,
         }
     correct = 0
     scored = 0
@@ -177,6 +179,8 @@ def decop_accuracy(choices: list[str], answers: list[str]) -> dict[str, Any]:
         "scored": scored,
         "error_count": errors,
         "error_rate": (errors / total) if total else 0.0,
+        "planned": total,
+        "balanced": scored + errors == total,
     }
 
 
@@ -1143,8 +1147,24 @@ def load_probe_summary(material: Path) -> dict[str, Any]:
                 "n": len(flags),
                 "recognised": recognised,
             }
+        from .eval_outcomes import summarize_labels
+
+        error_rows = [item for item in predictions.get("error_items") or [] if isinstance(item, dict)]
+        outcome = summarize_labels(
+            ["scored"] * len(predictions.get("items") or []) + ["eval_error"] * len(error_rows),
+            accuracy=None,
+        )
         run_key = model_id if not variant else f"{model_id}/{variant}"
-        models[run_key] = {"kinds": kind_summary, "model_id": model_id, "papers": papers, "variant": variant}
+        models[run_key] = {
+            "kinds": kind_summary,
+            "model_id": model_id,
+            "outcomes": outcome["counts"],
+            "outcomes_balanced": outcome["balanced"],
+            "papers": papers,
+            "planned": outcome["planned"],
+            "accuracy": outcome["accuracy"],
+            "variant": variant,
+        }
     return {"models": models}
 
 
@@ -1464,12 +1484,24 @@ def run_probe(
     salt = load_or_create_salt(root)
     key_items: list[dict[str, Any]] = []
     prediction_items: list[dict[str, Any]] = []
+    error_items: list[dict[str, Any]] = []
     omitted_ids: dict[str, list[str]] = {}
     errors: list[dict[str, str]] = []
     passage_failures: list[dict[str, str]] = []
     batch_log: list[dict[str, Any]] = []
     calls = 0
     tokens = 0
+
+    def _note_probe_errors(batch: list[dict[str, Any]], template: str) -> None:
+        for item in batch:
+            error_items.append(
+                {
+                    "handoff_id": item.get("handoff_id"),
+                    "reason": "probe_failed",
+                    "status": "error",
+                    "template": template,
+                }
+            )
     handoff_root = None
     if backend == "replay":
         try:
@@ -1488,6 +1520,7 @@ def run_probe(
             "batches": batch_log,
             "calls": calls,
             "extraction": extraction,
+            "error_items": error_items,
             "items": prediction_items,
             "model_id": label,
             "passage_failures": passage_failures,
@@ -1585,6 +1618,7 @@ def run_probe(
                     )
                 except (ProbeError, CvprTierError, HandoffError) as exc:
                     errors.append({"batch": str(batch_index), "error": str(exc), "template": template})
+                    _note_probe_errors(batch_items, template)
                     _flush()
                     continue
                 calls += 1
@@ -1597,6 +1631,7 @@ def run_probe(
                         {"error": str(exc), "handoff_id": batch_id, "kind": "parse", "template": template},
                     )
                     errors.append({"batch": str(batch_index), "error": str(exc), "template": template})
+                    _note_probe_errors(batch_items, template)
                     _flush()
                     continue
                 stored_by_id = {str(row.get("handoff_id")): _as_answer(row) for row in answers}
@@ -1636,15 +1671,26 @@ def run_probe(
                 }
             )
             _flush()
+    from .eval_outcomes import summarize_labels
+
+    outcome = summarize_labels(
+        ["scored"] * len(prediction_items) + ["eval_error"] * len(error_items),
+        accuracy=None,
+    )
     return {
+        "accuracy": outcome["accuracy"],
         "backend": backend,
         "batches": len(batch_log),
         "calls": calls,
+        "error_item_count": len(error_items),
         "errors": errors,
         "extraction": extraction,
         "items": len(prediction_items),
         "model_id": label,
+        "outcomes": outcome["counts"],
+        "outcomes_balanced": outcome["balanced"],
         "passage_failures": passage_failures,
+        "planned": outcome["planned"],
         "skipped": [row["paper_id"] for row in failures],
         "tokens": tokens,
     }

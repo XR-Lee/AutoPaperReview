@@ -349,7 +349,15 @@ class ProbeIntegrationTests(unittest.TestCase):
                 self.assertEqual(result["items"], 0)
                 self.assertEqual(result["batches"], 0)
                 self.assertEqual(len(result["errors"]), 3)
+                self.assertEqual(result["error_item_count"], 3)
+                self.assertIsNone(result["accuracy"])
+                self.assertTrue(result["outcomes_balanced"])
+                self.assertEqual(result["planned"], 3)
+                self.assertEqual(sum(result["outcomes"].values()), 3)
                 destination = root / "cache" / "probes" / "any-local"
+                predictions = json.loads((destination / "predictions.json").read_text(encoding="utf-8"))
+                self.assertEqual(predictions["items"], [])
+                self.assertEqual(len(predictions["error_items"]), 3)
                 failures = [json.loads(line) for line in (destination / "failures.jsonl").read_text().splitlines()]
                 self.assertEqual(len(failures), 3)
                 self.assertTrue(all("truncated" in failure["error"] for failure in failures))

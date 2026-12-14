@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .public_calibration import kendall_tau, roc_auc, spearman
+from .rank_metrics import annotate_interval, finite_number
 
 TIER_ORDER = ("reject", "poster", "highlight", "oral")
 PAIRWISE = (
@@ -491,16 +492,22 @@ def _bootstrap_result(
     seed: int,
     method: str,
 ) -> dict[str, Any]:
+    point_nonfinite = point is not None and not finite_number(point)
+    if point_nonfinite:
+        point = None
     low, high = _interval(drawn)
-    return {
-        "point": point,
-        "low": None if low is None else round(low, 4),
-        "high": None if high is None else round(high, 4),
-        "defined_resamples": len(drawn),
-        "resamples": resamples,
-        "seed": seed,
-        "method": method,
-    }
+    return annotate_interval(
+        {
+            "point": point,
+            "low": None if low is None else round(low, 4),
+            "high": None if high is None else round(high, 4),
+            "defined_resamples": len(drawn),
+            "resamples": resamples,
+            "seed": seed,
+            "method": method,
+            "point_nonfinite": point_nonfinite,
+        }
+    )
 
 
 def stratified_bootstrap(
@@ -525,7 +532,7 @@ def stratified_bootstrap(
                 bucket = groups[key]
                 sample.extend(bucket[rng.randrange(len(bucket))] for _ in range(len(bucket)))
             value = statistic(sample)
-            if value is None:
+            if not finite_number(value):
                 continue
             drawn.append(float(value))
     return _bootstrap_result(point, drawn, resamples=resamples, seed=seed, method="year_tier")
@@ -553,7 +560,7 @@ def paired_stratified_bootstrap(
                 bucket = groups[key]
                 sample.extend(bucket[rng.randrange(len(bucket))] for _ in range(len(bucket)))
             value = statistic(sample)
-            if value is None:
+            if not finite_number(value):
                 continue
             drawn.append(float(value))
     return _bootstrap_result(point, drawn, resamples=resamples, seed=seed, method="paired_year_tier")
