@@ -30,17 +30,48 @@ _STATUS_INLINE = re.compile(
 _ABSTRACT = re.compile(
     r"(?i)^[ \t]*(?:\d+(?:\.\d+)*\.?[ \t]+)?abstract\b[ \t]*[:.]?[ \t]*(.*)$"
 )
-_ACK_HEAD = re.compile(
-    r"(?i)^[ \t]*(?:\d+(?:\.\d+)*\.?[ \t]+)?"
+_ACK_LABEL = (
     r"(?:acknowledgements?|acknowledgments?|funding(?:[ \t]+information)?|"
     r"acknowledgements?[ \t]+and[ \t]+funding|acknowledgments?[ \t]+and[ \t]+funding|"
     r"funding[ \t]+and[ \t]+acknowledgements?|funding[ \t]+and[ \t]+acknowledgments?)"
-    r"(?:[ \t]*[:.][ \t]*|[ \t]*$)"
 )
-_SECTION_END = re.compile(
-    r"(?i)^[ \t]*(?:\d+(?:\.\d+)*\.?[ \t]+|[A-Z]\.[ \t]+)?"
-    r"(?:references|bibliography|appendix|supplementary(?:[ \t]+material)?|"
-    r"\d+[ \t]+[A-Za-z])\b"
+# A heading, not a sentence that merely begins with the same word.
+_ACK_HEAD = re.compile(
+    rf"(?i)^[ \t]*(?:\d+(?:\.\d+)*\.?[ \t]+)?{_ACK_LABEL}(?:[ \t]*[:.][ \t]*|[ \t]*$)(.*)$"
+)
+_ACK_INLINE = re.compile(
+    rf"(?i)(?:^|(?<=[.!?])[ \t]+)(?:\d+(?:\.\d+)*\.?[ \t]+)?{_ACK_LABEL}(?:[ \t]*[:.][ \t]*|[ \t]+$)"
+)
+# Longer titles are listed before the shorter word they contain.
+_SCIENCE_TITLE = (
+    r"abstract|introduction|related[ \t]+works?|prior[ \t]+work|background|preliminaries|"
+    r"methodology|experimental[ \t]+(?:setup|results|evaluation)|experiments?|methods?|"
+    r"approach|models?|results|evaluation|analysis|discussion|conclusions?|"
+    r"limitations|broader[ \t]+impact|impact[ \t]+statement|"
+    r"ethical[ \t]+considerations|ethics(?:[ \t]+statement)?|"
+    r"reproducibility(?:[ \t]+statement)?|"
+    r"references|bibliography|appendices|appendix|supplementary(?:[ \t]+material)?|"
+    r"proofs?|ablations?|implementation(?:[ \t]+details)?|"
+    r"datasets?|theory|notation|problem[ \t]+(?:formulation|statement|setup)"
+)
+_HEADING_NUMBER = r"(?:(?:\d+(?:\.\d+)*)|[A-Z])\.?[ \t]+"
+# An unnumbered title followed by another word is a sentence ("Experiments were funded").
+_UNNUMBERED_HEADING = re.compile(rf"(?i)^[ \t]*({_SCIENCE_TITLE})\b(?![ \t]+(?![:.])\S)")
+_NUMBERED_KNOWN = re.compile(rf"(?i)^[ \t]*{_HEADING_NUMBER}({_SCIENCE_TITLE})\b")
+_NUMBERED_SHORT = re.compile(rf"^[ \t]*{_HEADING_NUMBER}(\S.*)$")
+_BARE_NUMBER = re.compile(r"^[ \t]*(?:(?:\d+(?:\.\d+)*)|[A-Z])\.?[ \t]*$")
+_INLINE_NUMBERED = re.compile(
+    rf"(?i)(?:^|(?<=[.!?])[ \t]+){_HEADING_NUMBER}({_SCIENCE_TITLE})\b"
+)
+_INLINE_UNNUMBERED = re.compile(
+    rf"(?i)(?:^|(?<=[.!?])[ \t]+)({_SCIENCE_TITLE})\b(?=[ \t]*[:.](?:[ \t]|$)|[ \t]*$)"
+)
+_INLINE_HARD_END = re.compile(
+    r"(?i)(?:^|(?<=[.!?])[ \t]+)(references|bibliography|appendices|appendix|"
+    r"supplementary(?:[ \t]+material)?)\b"
+)
+_SENTENCE_START = re.compile(
+    r"(?i)^(we|this|our|these|those|it|in|thanks?|supported|funding|the authors|i)\b"
 )
 _AFFILIATION = re.compile(
     r"(?i)\b(?:university|universit[aä]t|institute|institutes|laboratory|laboratories|"
@@ -124,19 +155,123 @@ def _drop_preamble_authors(text: str) -> str:
     return "\n".join([*title, "", *body])
 
 
+def _is_science_heading(line: str) -> bool:
+    """A later scientific section. Funding and acknowledgement headings are not."""
+    stripped = line.strip()
+    if not stripped or _ACK_HEAD.match(stripped):
+        return False
+    if _UNNUMBERED_HEADING.match(stripped) or _NUMBERED_KNOWN.match(stripped):
+        return True
+    match = _NUMBERED_SHORT.match(stripped)
+    if not match:
+        return False
+    rest = match.group(1).strip()
+    words = rest.split()
+    if _SENTENCE_START.match(rest) or len(words) > 8 or len(rest) > 80:
+        return False
+    if rest.endswith(".") and len(words) > 6:
+        return False
+    first = words[0].strip(".:")
+    return bool(first[:1].isupper())
+
+
+def _hyphen_join(left: str, right: str) -> str | None:
+    stripped = left.rstrip()
+    if not stripped.endswith("-") or stripped.endswith("--") or not right.strip():
+        return None
+    return stripped[:-1] + right.lstrip()
+
+
+def _science_offset(line: str) -> int | None:
+    """Index where a scientific heading starts, including one after a sentence."""
+    if _is_science_heading(line):
+        return len(line) - len(line.lstrip())
+    for pattern in (_INLINE_NUMBERED, _INLINE_HARD_END, _INLINE_UNNUMBERED):
+        match = pattern.search(line)
+        if match is None:
+            continue
+        tail = line[match.start() :]
+        if _ACK_HEAD.match(tail.strip()) or _ACK_INLINE.match(tail):
+            continue
+        return match.start()
+    return None
+
+
+def _ack_offset(line: str) -> int | None:
+    head = _ACK_HEAD.match(line)
+    if head:
+        return head.start()
+    inline = _ACK_INLINE.search(line)
+    if inline:
+        return inline.start()
+    return None
+
+
 def _drop_acknowledgements(text: str) -> str:
+    """Drop acknowledgement and funding sections, and keep the next scientific section.
+
+    The skip ends at a numbered heading, an unnumbered scientific heading, the
+    same heading split by a line break or a hyphen, or a heading later on the
+    acknowledgement line. A sentence that only starts with a section word stays
+    inside the dropped region. A section that runs to the end of the file is kept.
+    """
     lines = text.splitlines()
     kept: list[str] = []
     skipping = False
-    for line in lines:
-        stripped = line.strip()
-        if not skipping and _ACK_HEAD.match(stripped):
-            skipping = True
-            continue
-        if skipping and _SECTION_END.match(stripped) and not _ACK_HEAD.match(stripped):
-            skipping = False
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        nxt = lines[index + 1] if index + 1 < len(lines) else None
+        joined = _hyphen_join(line, nxt) if nxt is not None else None
         if not skipping:
+            if joined is not None and _ACK_HEAD.match(joined.strip()):
+                resume = _science_offset(joined)
+                ack = _ack_offset(joined)
+                if resume is not None and ack is not None and resume > ack:
+                    kept.append(joined[resume:])
+                else:
+                    skipping = True
+                index += 2
+                continue
+            ack = _ack_offset(line)
+            if ack is None:
+                kept.append(line)
+                index += 1
+                continue
+            prefix = line[:ack].rstrip()
+            if prefix:
+                kept.append(prefix)
+            tail = line[ack:]
+            resume = _science_offset(tail)
+            if resume is None:
+                skipping = True
+            else:
+                kept.append(tail[resume:])
+            index += 1
+            continue
+        if joined is not None and _is_science_heading(joined):
             kept.append(line)
+            kept.append(nxt)
+            skipping = False
+            index += 2
+            continue
+        if nxt is not None and _BARE_NUMBER.match(line) and _is_science_heading(nxt):
+            kept.append(line)
+            skipping = False
+            index += 1
+            continue
+        if _is_science_heading(line):
+            kept.append(line)
+            skipping = False
+            index += 1
+            continue
+        resume = _science_offset(line)
+        if resume is not None:
+            kept.append(line[resume:])
+            skipping = False
+            index += 1
+            continue
+        index += 1
     return "\n".join(kept)
 
 

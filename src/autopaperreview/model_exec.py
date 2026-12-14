@@ -1015,6 +1015,11 @@ def _system_prompt(judgment: str) -> str:
     )
 
 
+def judgment_system_prompt(judgment: str) -> str:
+    """The system prompt for a judgment name, after the schema-key alias."""
+    return _system_prompt(_schema_key(judgment))
+
+
 def _brief(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
         text = exc.json()
@@ -2673,30 +2678,60 @@ def _source_span(packet: str) -> tuple[int, int] | None:
     return body_start, body_end
 
 
+def _visible_record(source: str, shown: str, cut: str) -> dict[str, Any]:
+    """Counts and digests of the source body and the body the model is shown.
+
+    The digest is of the manuscript characters, not of the length-cap marker.
+    """
+    source_body = source.strip()
+    shown_body = shown.strip()
+    return {
+        "source_chars": len(source_body),
+        "shown_chars": len(shown_body),
+        "cut": cut,
+        "source_sha256": sha256_bytes(source_body.encode("utf-8")),
+        "shown_sha256": sha256_bytes(shown_body.encode("utf-8")),
+    }
+
+
+def _with_prompt_digests(record: dict[str, Any], task: str, judgment: str) -> dict[str, Any]:
+    """Record the task and system prompt beside the visible-body digest.
+
+    The strings themselves are not stored. Callers still append ``task`` to
+    the user message exactly as before.
+    """
+    system = judgment_system_prompt(judgment)
+    updated = dict(record)
+    updated["task_sha256"] = sha256_bytes(task.encode("utf-8"))
+    updated["task_chars"] = len(task)
+    updated["system_sha256"] = sha256_bytes(system.encode("utf-8"))
+    updated["system_chars"] = len(system)
+    return updated
+
+
 def full_text_packet(packet: str, *, max_chars: int = FULL_TEXT_MAX_CHARS) -> tuple[str, dict[str, Any]]:
     """The packet whole, unless its ``## Source Text`` section is longer than ``max_chars``.
 
     A manuscript under the cap is returned byte for byte. A longer one keeps
     its first ``max_chars`` characters of source text, reference list and
     appendix included as far as they reach, followed by a marker line; every
-    other section of the packet is kept. The record holds numbers only: the
-    source characters, the characters shown, and the kind of cut (``cap`` or
-    ``none``). No reference-list cut is made.
+    other section of the packet is kept. The record holds the source characters,
+    the characters shown, the kind of cut (``cap`` or ``none``), and the digests
+    of those two bodies. No reference-list cut is made. No manuscript text is stored.
     """
     if max_chars < 1:
         raise ValueError("max_chars must be at least 1")
     span = _source_span(packet)
     if span is None:
-        return packet, {"source_chars": 0, "shown_chars": 0, "cut": "none"}
+        return packet, _visible_record("", "", "none")
     body_start, body_end = span
     source = packet[body_start:body_end]
     source_chars = len(source.strip())
     if source_chars <= max_chars:
-        return packet, {"source_chars": source_chars, "shown_chars": source_chars, "cut": "none"}
+        return packet, _visible_record(source, source, "none")
     shown = source.lstrip("\n")[:max_chars].strip("\n")
-    shown_chars = len(shown.strip())
     rebuilt = packet[:body_start] + "\n" + shown + "\n\n" + MAIN_TEXT_CAP_MARKER + "\n" + packet[body_end:]
-    return rebuilt, {"source_chars": source_chars, "shown_chars": shown_chars, "cut": "cap"}
+    return rebuilt, _visible_record(source, shown, "cap")
 
 
 AUDITED_SCORING_RULE = (
@@ -3229,8 +3264,10 @@ def _rebuttal_samples(
     temperature: float,
 ) -> dict[str, Any]:
     """K simulated reviews through the discussion period, run together. The locked candidate ``rebuttal-k2``."""
+    task = rebuttal_task_text()
     shown, main_text = full_text_packet(packet, max_chars=FULL_TEXT_MAX_CHARS)
-    user = shown + "\n\n" + rebuttal_task_text()
+    main_text = _with_prompt_digests(main_text, task, "rebuttal")
+    user = shown + "\n\n" + task
     panels: list[dict[str, Any] | None] = [None] * samples
     errors: list[BaseException] = []
 
@@ -3340,8 +3377,10 @@ def _forecast_samples(
     feedback_source: str | None = None,
 ) -> dict[str, Any]:
     """K simulated forecast panels on the whole manuscript, run together. The locked candidate ``forecast-k1``."""
+    task = forecast_task_text(grounded_weaknesses=feedback_source is not None)
     shown, main_text = full_text_packet(packet, max_chars=FULL_TEXT_MAX_CHARS)
-    user = shown + "\n\n" + forecast_task_text(grounded_weaknesses=feedback_source is not None)
+    main_text = _with_prompt_digests(main_text, task, "forecast")
+    user = shown + "\n\n" + task
     panels: list[ForecastJudgment | None] = [None] * samples
     errors: list[BaseException] = []
 

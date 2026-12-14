@@ -68,6 +68,7 @@ class MetricTests(unittest.TestCase):
                 human_ratings=[8, 6],
                 our_bin=8,
                 pdf_source="openreview",
+                coefficient_set=COEFFICIENT_SET,
             ),
             ScoreRow(
                 project_id="pub-b",
@@ -77,12 +78,18 @@ class MetricTests(unittest.TestCase):
                 human_ratings=[3, 3],
                 our_bin=3,
                 pdf_source="openreview",
+                coefficient_set=COEFFICIENT_SET,
             ),
         ]
         metrics = summarize(rows)
         self.assertEqual(before, dict(WEIGHTS))
         self.assertFalse(metrics["fitted"])
         self.assertEqual(metrics["coefficient_set"], COEFFICIENT_SET)
+        self.assertTrue(metrics["coefficient_set_verified"])
+        unlabeled = [row.model_copy(update={"coefficient_set": None}) for row in rows]
+        unknown = summarize(unlabeled)
+        self.assertEqual(unknown["coefficient_set"], "unverified")
+        self.assertFalse(unknown["coefficient_set_verified"])
         self.assertAlmostEqual(metrics["spearman"], 1.0)
         self.assertAlmostEqual(metrics["kendall"], 1.0)
         self.assertEqual(metrics["confusion"]["counts"]["6"]["8"], 1)

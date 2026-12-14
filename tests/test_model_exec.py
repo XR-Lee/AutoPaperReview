@@ -2911,7 +2911,20 @@ class RebuttalDiscussionTests(unittest.TestCase):
             self.assertEqual(main_text["cut"], "none")
             self.assertGreater(main_text["source_chars"], 0)
             self.assertEqual(main_text["source_chars"], main_text["shown_chars"])
-            self.assertEqual(sorted(main_text), ["cut", "shown_chars", "source_chars"])
+            self.assertEqual(
+                sorted(main_text),
+                [
+                    "cut",
+                    "shown_chars",
+                    "shown_sha256",
+                    "source_chars",
+                    "source_sha256",
+                    "system_chars",
+                    "system_sha256",
+                    "task_chars",
+                    "task_sha256",
+                ],
+            )
             for absent in ("panel_samples", "matched_samples", "panel_mean", "matched_mean", "panels", "matched_panels", "mean_samples", "expert_samples", "forms", "audits", "predicted_mean", "poles"):
                 self.assertNotIn(absent, rating)
             panels = sorted(rating["rebuttal_panels"], key=lambda item: item["final_mean"])

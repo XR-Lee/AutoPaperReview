@@ -122,6 +122,20 @@ def format_interval(interval: dict[str, Any]) -> str:
     return f"{point:.3f} [{low:.3f}, {high:.3f}]"
 
 
+class RankScoreError(ValueError):
+    """A locked rank is missing, non-finite, or outside the venue scale."""
+
+
+def locked_rank_score(value: Any) -> float:
+    """A finite venue rank on [1, 10]. The message does not echo the value."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise RankScoreError("locked rank is not a finite score")
+    number = float(value)
+    if not math.isfinite(number) or number < 1.0 or number > 10.0:
+        raise RankScoreError("locked rank is outside the venue scale")
+    return number
+
+
 def candidate_table(
     records: Sequence[dict[str, Any]],
     score_of: Callable[[dict[str, Any], str], float | None],
@@ -129,8 +143,13 @@ def candidate_table(
     *,
     resamples: int = BOOTSTRAP_RESAMPLES,
     seed: int = BOOTSTRAP_SEED,
+    require_complete: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Metrics per candidate. A record needs ``human_mean``, ``accept``, and the score source."""
+    """Metrics per candidate. A record needs ``human_mean``, ``accept``, and the score source.
+
+    ``require_complete`` refuses a missing score instead of dropping that paper.
+    The metric denominator then stays equal to the number of records.
+    """
     table: dict[str, dict[str, Any]] = {}
     means = [float(item["human_mean"]) for item in records]
     labels = [1 if item.get("accept") else 0 for item in records]
@@ -141,10 +160,14 @@ def candidate_table(
         for record, mean, label in zip(records, means, labels, strict=True):
             value = score_of(record, name)
             if value is None:
+                if require_complete:
+                    raise RankScoreError("locked rank is missing")
                 continue
             scores.append(float(value))
             kept_means.append(mean)
             kept_labels.append(label)
+        if require_complete and len(scores) != len(records):
+            raise RankScoreError("locked metric denominator does not match the scored set")
         table[name] = metric_row(scores, kept_means, kept_labels, resamples=resamples, seed=seed)
         table[name]["n"] = len(scores)
     return table

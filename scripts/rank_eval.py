@@ -25,39 +25,84 @@ from autopaperreview.fixed_eval import (
     manifest_path,
 )
 from autopaperreview.fusion import DIAGNOSTIC, LOCKED_CANDIDATE, SHIPPABLE, selection_report
+from autopaperreview.hashing import sha256_bytes
+from autopaperreview.model_exec import forecast_task_text, judgment_system_prompt
 from autopaperreview.proposal.data import require_distinct_output
 from autopaperreview.proposal.file_io import local_output, protected_output, read_text, write_text
 from autopaperreview.public_calibration import assert_local_only
 from autopaperreview.rank_metrics import (
     TIER_ORDER,
+    RankScoreError,
     candidate_table,
     format_interval,
+    locked_rank_score,
     tier_decision_structure,
     tier_rank_report,
 )
+
+_PROVENANCE_FIELDS = (
+    "model_id",
+    "effort",
+    "task_sha256",
+    "system_sha256",
+    "score_path",
+    "code_tree",
+    "content_sha256",
+    "coefficient_set",
+)
+
+
+def _directory_status(human_path: Path) -> dict:
+    status_path = human_path.parents[1] / "status.json"
+    if not status_path.is_file():
+        return {}
+    try:
+        status = json.loads(read_text(status_path))
+    except (OSError, ValueError):
+        return {}
+    return status if isinstance(status, dict) else {}
 
 
 def _records(
     cache: Path,
     ids: set[str] | None,
     baseline_scores: dict[str, dict] | None = None,
+    *,
+    strict: bool = False,
 ) -> list[dict]:
     rows = []
     seen: set[str] = set()
-    indexed: list[tuple[str, dict, Path]] = []
+    indexed: list[tuple[str, dict, Path, str]] = []
     for score_path in sorted(cache.glob("papers/*/project/our_score.json")):
         score = json.loads(read_text(score_path))
-        forum_id = str(score.get("forum_id") or score_path.parents[1].name)
-        indexed.append((forum_id, score, score_path.parents[1] / "heldout" / "human.json"))
+        directory_id = score_path.parents[1].name
+        indexed.append((directory_id, score, score_path.parents[1] / "heldout" / "human.json", "local"))
     if baseline_scores:
+        local_ids = {item[0] for item in indexed}
         for forum_id, score in baseline_scores.items():
-            if any(item[0] == forum_id for item in indexed):
+            if forum_id in local_ids:
+                if strict:
+                    raise FixedEvalError("duplicate score record")
                 continue
-            indexed.append((forum_id, score, cache / "papers" / forum_id / "heldout" / "human.json"))
-    for forum_id, score, human_path in indexed:
+            indexed.append(
+                (forum_id, score, cache / "papers" / forum_id / "heldout" / "human.json", "baseline")
+            )
+    for directory_id, score, human_path, origin in indexed:
+        claimed = score.get("forum_id")
+        if claimed not in (None, "") and str(claimed) != directory_id:
+            if strict:
+                raise FixedEvalError("score forum id does not match the cache directory")
+            continue
+        forum_id = directory_id
         if ids is not None and forum_id not in ids:
             continue
+        if _directory_status(human_path).get("state") == "error":
+            if strict:
+                raise FixedEvalError("error-state score is not a locked rank")
+            continue
         if forum_id in seen:
+            if strict:
+                raise FixedEvalError("duplicate score record")
             continue
         if not human_path.is_file():
             continue
@@ -68,7 +113,11 @@ def _records(
         ratings = [float(item) for item in human.get("ratings") or []]
         if len(ratings) < 2:
             continue
+        if strict:
+            locked_rank_score(score.get("rank_score"))
         seen.add(forum_id)
+        label = score.get("coefficient_set")
+        provenance = score.get("provenance")
         rows.append(
             {
                 "forum_id": forum_id,
@@ -106,6 +155,9 @@ def _records(
                 "forecast": score.get("forecast") or [],
                 "main_text": score.get("main_text") or {},
                 "holistic_mode": score.get("holistic_mode"),
+                "score_origin": origin,
+                **({"coefficient_set": label} if isinstance(label, str) and label else {}),
+                **({"provenance": provenance} if isinstance(provenance, dict) else {}),
                 **({"grounded_weaknesses": score["grounded_weaknesses"]} if "grounded_weaknesses" in score else {}),
                 "placements": score.get("placements") or [],
                 "poles": score.get("poles") or [],
@@ -139,7 +191,7 @@ def _check_fixed_prompt(records: list[dict], meta: dict, stamp: dict | None) -> 
         raise FixedEvalError("invalid fixed-set forecast prompt flag")
     if len(set(flags)) > 1:
         raise FixedEvalError("fixed set mixes different forecast prompts")
-    if meta["fixed_set"] != "iclr-dev" or stamp is None:
+    if meta["fixed_set"] not in {"iclr-dev", "iclr-holdout"} or stamp is None:
         return
     if any(stamp.get(k) != meta[k] for k in ("fixed_set", "content_sha256", "model_id", "effort", "status")):
         raise FixedEvalError("fixed-run stamp does not match this confirmation")
@@ -150,6 +202,102 @@ def _check_fixed_prompt(records: list[dict], meta: dict, stamp: dict | None) -> 
     grounded = stamp.get("grounded_weaknesses", False)
     if type(grounded) is not bool or grounded != any(flags):
         raise FixedEvalError("fixed-run stamp does not match the scored forecast prompt")
+
+
+def _load_workers(cache: Path, stamp: dict) -> list[dict]:
+    path = cache / "fixed-eval-completion.json"
+    if path.is_file():
+        try:
+            payload = json.loads(read_text(path))
+        except (OSError, ValueError) as exc:
+            raise FixedEvalError("formal confirmation completion manifest cannot be read") from exc
+        workers = payload.get("workers") if isinstance(payload, dict) else None
+        if not isinstance(workers, list) or not workers:
+            raise FixedEvalError("formal confirmation completion manifest is empty")
+        return workers
+    completed = stamp.get("completed_ids")
+    if not isinstance(completed, list) or not completed:
+        raise FixedEvalError("formal confirmation has no completion manifest")
+    return [
+        {
+            "run_id": stamp.get("run_id"),
+            "forum_ids": list(completed),
+            **{field: stamp.get(field) for field in _PROVENANCE_FIELDS},
+        }
+    ]
+
+
+def _require_formal_provenance(cache: Path, records: list[dict], stamp: dict | None, meta: dict) -> dict:
+    """Every formal row must come from one agreed run. Unknown sources stay unverified."""
+    if not isinstance(stamp, dict):
+        raise FixedEvalError("formal confirmation has no run stamp")
+    if stamp.get("run_state") != "complete" or not re.fullmatch(r"[0-9a-f]{32}", str(stamp.get("run_id") or "")):
+        raise FixedEvalError("formal confirmation needs a complete run id")
+    for field in _PROVENANCE_FIELDS:
+        if not isinstance(stamp.get(field), str) or not stamp.get(field):
+            raise FixedEvalError("formal confirmation stamp is missing a provenance field")
+    if stamp.get("score_path") != "rank_score":
+        raise FixedEvalError("formal confirmation score path is not the locked rank")
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", str(stamp.get("code_tree"))):
+        raise FixedEvalError("formal confirmation code tree is not a git tree id")
+    for field in ("task_sha256", "system_sha256", "content_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", str(stamp.get(field))):
+            raise FixedEvalError("formal confirmation digest is not a sha256")
+    grounded = any(bool(row.get("grounded_weaknesses", False)) for row in records)
+    task = forecast_task_text(grounded_weaknesses=grounded)
+    if stamp["task_sha256"] != sha256_bytes(task.encode("utf-8")):
+        raise FixedEvalError("formal confirmation task text does not match this code")
+    system = judgment_system_prompt("forecast")
+    if stamp["system_sha256"] != sha256_bytes(system.encode("utf-8")):
+        raise FixedEvalError("formal confirmation system prompt does not match this code")
+    if any(stamp.get(field) != meta.get(field) for field in ("model_id", "effort", "content_sha256")):
+        raise FixedEvalError("formal confirmation stamp does not match this confirmation")
+    workers = _load_workers(cache, stamp)
+    covered: list[str] = []
+    run_ids: set[str] = set()
+    for worker in workers:
+        if not isinstance(worker, dict):
+            raise FixedEvalError("formal confirmation worker record is invalid")
+        run_id = str(worker.get("run_id") or "")
+        if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+            raise FixedEvalError("formal confirmation worker run id is invalid")
+        run_ids.add(run_id)
+        for field in _PROVENANCE_FIELDS:
+            if worker.get(field) != stamp.get(field):
+                raise FixedEvalError("formal confirmation workers do not agree")
+        forum_ids = worker.get("forum_ids")
+        if not isinstance(forum_ids, list) or not forum_ids:
+            raise FixedEvalError("formal confirmation worker lists no papers")
+        covered.extend(str(item) for item in forum_ids)
+    if len(workers) == 1 and stamp.get("run_id") not in run_ids:
+        raise FixedEvalError("formal confirmation run id does not match the completion manifest")
+    if len(workers) > 1 and stamp.get("run_id") not in run_ids:
+        raise FixedEvalError("formal confirmation run id is not in the completion manifest")
+    wanted = {str(row["forum_id"]) for row in records}
+    if len(covered) != len(set(covered)) or set(covered) != wanted:
+        raise FixedEvalError("formal confirmation completion does not cover the scored set")
+    for row in records:
+        provenance = row.get("provenance")
+        if not isinstance(provenance, dict):
+            continue
+        for field in _PROVENANCE_FIELDS:
+            if provenance.get(field) != stamp.get(field):
+                raise FixedEvalError("a score provenance field does not match the run stamp")
+        if str(provenance.get("run_id") or "") not in run_ids:
+            raise FixedEvalError("a score provenance run id is not in the completion manifest")
+    if any(row.get("score_origin") == "baseline" for row in records):
+        raise FixedEvalError("formal confirmation mixes a baseline score")
+    labels = {row.get("coefficient_set") for row in records if row.get("coefficient_set")}
+    unlabeled = any(not row.get("coefficient_set") for row in records)
+    if len(labels) > 1 or (labels and unlabeled):
+        raise FixedEvalError("formal confirmation mixes coefficient sets")
+    if labels and stamp.get("coefficient_set") not in labels:
+        raise FixedEvalError("formal confirmation coefficient set does not match the scores")
+    return {
+        "coefficient_set": next(iter(labels)) if labels else stamp.get("coefficient_set"),
+        "coefficient_set_source": "rows" if labels else "stamp",
+        "provenance_coverage": 1.0,
+    }
 
 
 def _load_ids(path: Path | None, split: str | None) -> set[str] | None:
@@ -222,6 +370,11 @@ def main(argv: list[str] | None = None) -> int:
         choices=("candidates", "locked"),
         default="locked",
         help="locked reports the shipped rank (the preregistered candidate); candidates is diagnostic",
+    )
+    parser.add_argument(
+        "--explore",
+        action="store_true",
+        help="score a locked cache without a formal pass; incomplete old caches are not forced",
     )
     parser.add_argument("--resamples", type=int, default=4000)
     parser.add_argument(
@@ -336,17 +489,18 @@ def _run(args, output):
             return 2
         baseline_scores = loaded["scores"]
     dev_confirmation = fixed_meta is not None and fixed_meta["fixed_set"] == "iclr-dev"
+    formal = fixed_meta is not None and not args.explore
+    strict = args.mode == "locked" and not args.explore
+    provenance = None
     try:
-        stamp = _dev_stamp(cache) if dev_confirmation else None
-        records = _records(cache, wanted, baseline_scores)
-        if dev_confirmation and stamp != _dev_stamp(cache):
+        stamp = _dev_stamp(cache) if formal else None
+        records = _records(cache, wanted, baseline_scores, strict=strict)
+        if formal and stamp != _dev_stamp(cache):
             raise FixedEvalError("fixed-run stamp changed while reading scores")
-        if fixed_meta is not None:
-            _check_fixed_prompt(records, fixed_meta, stamp)
-    except FixedEvalError as exc:
+    except (FixedEvalError, RankScoreError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
-    if fixed_meta is not None:
+    if fixed_meta is not None and not args.explore:
         scored = {str(record["forum_id"]) for record in records}
         if scored != wanted:
             print(
@@ -356,11 +510,23 @@ def _run(args, output):
             return 2
         for record in records:
             record["stratum"] = strata.get(str(record["forum_id"]))
+    try:
+        if fixed_meta is not None and not args.explore:
+            _check_fixed_prompt(records, fixed_meta, stamp)
+        elif fixed_meta is not None:
+            _check_fixed_prompt(records, fixed_meta, None)
+        if formal:
+            provenance = _require_formal_provenance(cache, records, stamp, fixed_meta)
+    except FixedEvalError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     if len(records) < 2:
         print("not enough scored papers", file=sys.stderr)
         return 2
 
     def score_of(record: dict, name: str) -> float | None:
+        if strict and name == "shipped":
+            return locked_rank_score(record.get("rank_score"))
         if name == "shipped":
             value = record.get("rank_score")
             return None if value is None else float(value)
@@ -376,7 +542,17 @@ def _run(args, output):
             if any((record.get("candidates") or {}).get(name) is not None for record in records)
         ]
         names = (*SHIPPABLE, *present)
-    table = candidate_table(records, score_of, names, resamples=args.resamples)
+    try:
+        table = candidate_table(
+            records,
+            score_of,
+            names,
+            resamples=args.resamples,
+            require_complete=strict,
+        )
+    except RankScoreError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     summary = {
         name: {
             "spearman": row["point"]["spearman"],
@@ -396,6 +572,17 @@ def _run(args, output):
         "metrics": table,
         "rows": records,
     }
+    if args.explore:
+        confirmation = "explore"
+    elif args.mode != "locked":
+        confirmation = "diagnostic"
+    elif fixed_meta is None:
+        confirmation = "not_confirmed"
+    else:
+        confirmation = "pass"
+    body["confirmation"] = confirmation
+    if provenance is not None and confirmation == "pass":
+        body.update(provenance)
     if fixed_meta is not None:
         body.update(fixed_meta)
     grounded_count = sum(bool(row.get("grounded_weaknesses")) for row in records)
@@ -415,7 +602,7 @@ def _run(args, output):
             f"digest={fixed_meta['content_sha256']} model={fixed_meta['model_id']} "
             f"effort={fixed_meta['effort']}"
         )
-    print(f"n={len(records)} mode={args.mode}")
+    print(f"n={len(records)} mode={args.mode} confirmation={confirmation}")
     if grounded_count:
         print(f"grounded_weaknesses_records={grounded_count}/{len(records)}")
     for name in names:
