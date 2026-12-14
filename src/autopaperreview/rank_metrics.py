@@ -35,16 +35,25 @@ def assess_interval(interval: dict[str, Any] | None) -> dict[str, Any]:
     A finite, ordered interval with at least one defined resample is comparable.
     A finite interval that collapsed to a point is comparable and ``degenerate``.
     Missing bounds, non-finite bounds, a reversed interval, a non-finite point,
-    and zero defined resamples are not comparable. The sampling floor is not applied.
+    a missing resample count, and zero defined resamples are not comparable.
+    The sampling floor is not applied.
     """
     reason = "undefined"
     low: float | None = None
     high: float | None = None
     if isinstance(interval, dict):
         reason = None
-        if "defined_resamples" in interval:
+        if "defined_resamples" not in interval or "resamples" not in interval:
+            reason = "empty"
+        else:
             defined = interval.get("defined_resamples")
-            if not finite_number(defined) or float(defined) <= 0.0:
+            total = interval.get("resamples")
+            if (
+                not finite_number(defined)
+                or not finite_number(total)
+                or float(defined) <= 0.0
+                or float(total) <= 0.0
+            ):
                 reason = "empty"
         if reason is None and interval.get("point_nonfinite"):
             reason = "nonfinite"

@@ -46,7 +46,7 @@ _ACK_INLINE = re.compile(
 _SCIENCE_TITLE = (
     r"abstract|introduction|related[ \t]+works?|prior[ \t]+work|background|preliminaries|"
     r"methodology|experimental[ \t]+(?:setup|results|evaluation)|experiments?|methods?|"
-    r"approach|models?|results|evaluation|analysis|discussion|conclusions?|"
+    r"approach|models?|results?|evaluation|analysis|discussion|conclusions?|"
     r"limitations|broader[ \t]+impact|impact[ \t]+statement|"
     r"ethical[ \t]+considerations|ethics(?:[ \t]+statement)?|"
     r"reproducibility(?:[ \t]+statement)?|"
@@ -54,10 +54,21 @@ _SCIENCE_TITLE = (
     r"proofs?|ablations?|implementation(?:[ \t]+details)?|"
     r"datasets?|theory|notation|problem[ \t]+(?:formulation|statement|setup)"
 )
-_HEADING_NUMBER = r"(?:(?:\d+(?:\.\d+)*)|[A-Z])\.?[ \t]+"
+_HASH_HEADING = r"(?:#{1,6}[ \t]+)?"
+_HEADING_NUMBER = r"(?:(?:\d+(?:\.\d+)*)|(?:[IVXLC]{1,6})|(?:[A-Z]))\.?[ \t]+"
 # An unnumbered title followed by another word is a sentence ("Experiments were funded").
-_UNNUMBERED_HEADING = re.compile(rf"(?i)^[ \t]*({_SCIENCE_TITLE})\b(?![ \t]+(?![:.])\S)")
-_NUMBERED_KNOWN = re.compile(rf"(?i)^[ \t]*{_HEADING_NUMBER}({_SCIENCE_TITLE})\b")
+_UNNUMBERED_HEADING = re.compile(
+    rf"(?i)^[ \t]*{_HASH_HEADING}({_SCIENCE_TITLE})\b(?![ \t]+(?![:.])\S)"
+)
+_NUMBERED_KNOWN = re.compile(
+    rf"(?i)^[ \t]*{_HASH_HEADING}{_HEADING_NUMBER}({_SCIENCE_TITLE})\b"
+)
+# "4. Results were supported by …" is a funding sentence, not a section heading.
+_FUNDING_CONTINUATION = re.compile(
+    r"(?i)^[ \t]+(?:were|was|is|are|been|be)[ \t]+"
+    r"(?:financially[ \t]+)?"
+    r"(?:supported|funded|sponsored|financed|provided|awarded)\b"
+)
 _NUMBERED_SHORT = re.compile(rf"^[ \t]*{_HEADING_NUMBER}(\S.*)$")
 _BARE_NUMBER = re.compile(r"^[ \t]*(?:(?:\d+(?:\.\d+)*)|[A-Z])\.?[ \t]*$")
 _INLINE_NUMBERED = re.compile(
@@ -155,10 +166,24 @@ def _drop_preamble_authors(text: str) -> str:
     return "\n".join([*title, "", *body])
 
 
+def _funding_title_sentence(line: str) -> bool:
+    """True when a section word is only the first word of a funding sentence.
+
+    ``4. Results were supported by …`` and ``A. Experiments were funded by …``
+    stay inside the acknowledgement. ``4. Results`` and ``4. Results show …``
+    stay headings, so the scientific text after them is kept.
+    """
+    stripped = re.sub(r"(?i)^[ \t]*#{1,6}[ \t]+", "", line.strip())
+    match = re.match(rf"(?i)^(?:{_HEADING_NUMBER})?({_SCIENCE_TITLE})\b", stripped)
+    if match is None:
+        return False
+    return _FUNDING_CONTINUATION.match(stripped[match.end() :]) is not None
+
+
 def _is_science_heading(line: str) -> bool:
     """A later scientific section. Funding and acknowledgement headings are not."""
     stripped = line.strip()
-    if not stripped or _ACK_HEAD.match(stripped):
+    if not stripped or _ACK_HEAD.match(stripped) or _funding_title_sentence(stripped):
         return False
     if _UNNUMBERED_HEADING.match(stripped) or _NUMBERED_KNOWN.match(stripped):
         return True
@@ -191,7 +216,11 @@ def _science_offset(line: str) -> int | None:
         if match is None:
             continue
         tail = line[match.start() :]
-        if _ACK_HEAD.match(tail.strip()) or _ACK_INLINE.match(tail):
+        if (
+            _funding_title_sentence(tail)
+            or _ACK_HEAD.match(tail.strip())
+            or _ACK_INLINE.match(tail)
+        ):
             continue
         return match.start()
     return None

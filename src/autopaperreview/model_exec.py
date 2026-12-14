@@ -1208,11 +1208,23 @@ _UNIT_TOKENS = (
     "°C", "percent",
 )
 _UNIT_PATTERN = "(?:" + "|".join(re.escape(token) for token in sorted(_UNIT_TOKENS, key=len, reverse=True)) + ")"
+# Spaced or attached single-letter units. Lowercase "a" stays the English article.
+_SINGLE_UNIT_CHARS = "".join(
+    ("A", "V", "W", "N", "J", "C", "F", "T", "H", "S", "L", "K", "m", "s", "g", "h", "t")
+)
+_UNIT_GAP = r"[ \t\n\r\u00a0\u202f]"
+_SINGLE_UNIT_AFTER = re.compile(rf"^(?:{_UNIT_GAP}+)([{_SINGLE_UNIT_CHARS}])(?![A-Za-z])")
+_SINGLE_UNIT_ATTACHED = re.compile(rf"^([{_SINGLE_UNIT_CHARS}])(?![A-Za-z])")
+_CAPTION_PREFIX = re.compile(r"(?i)(?:\bfigure|\bfig\.|\btable)\s*$")
 _NUMERIC_EXPRESSION = re.compile(
     r"(?<![\w.])"
     r"(?:(?:<=|>=|!=|==|≤|≥|≠|≈|~|<|>)\s*)?"
     + _NUMBER.pattern
-    + r"(?:\s*(?:%|％|℃))?"
+    + r"(?:\s*(?:%|％|℃|‰))?"
+    + r"(?:\s*[×xX·*]\s*10\s*(?:\^|\*\*)\s*[+\-−]?\s*\d+)?"
+    + r"(?:\s*(?:\^|\*\*)\s*[+\-−]?\s*\d+)?"
+    + r"(?:[²³¹⁰⁴⁵⁶⁷⁸⁹⁺⁻]+)?"
+    + r"(?:\s*±\s*(?:\d+(?:[.,]\d+)*|\.\d+))?"
     + r"(?:\s*" + _UNIT_PATTERN + r"\b)?",
     re.IGNORECASE,
 )
@@ -1228,6 +1240,29 @@ def _splits_number(source: str, offset: int) -> bool:
     return left < offset < right
 
 
+def _extend_single_unit(source: str, start: int, end: int) -> int:
+    """Include one single-letter unit. A figure or table label is not a unit."""
+    prefix = source[max(0, start - 40) : start]
+    if _CAPTION_PREFIX.search(prefix):
+        return end
+    tail = source[end:]
+    spaced = _SINGLE_UNIT_AFTER.match(tail)
+    if spaced:
+        return end + spaced.end()
+    attached = _SINGLE_UNIT_ATTACHED.match(tail)
+    if attached:
+        return end + attached.end()
+    return end
+
+
+def _value_spans(source: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for match in _NUMERIC_EXPRESSION.finditer(source):
+        start, end = match.span()
+        spans.append((start, _extend_single_unit(source, start, end)))
+    return spans
+
+
 def _cuts_numeric_expression(source: str, start: int, end: int) -> bool:
     """True when an endpoint of ``[start, end)`` lies inside a sign, number, percent, or unit.
 
@@ -1236,8 +1271,7 @@ def _cuts_numeric_expression(source: str, start: int, end: int) -> bool:
     """
     if start < 0 or end < start or end > len(source):
         return True
-    for match in _NUMERIC_EXPRESSION.finditer(source):
-        left, right = match.span()
+    for left, right in _value_spans(source):
         if (left < start < right) or (left < end < right):
             return True
     return False
@@ -1266,7 +1300,35 @@ def _flex_token(token: str) -> str:
             parts.append(r"\s*")
             index += len(comparator)
             continue
-        if token[index] in "%％℃":
+        if token[index] in "%％℃‰":
+            parts.append(r"\s*")
+            parts.append(re.escape(token[index]))
+            index += 1
+            continue
+        if token[index] in "×·*±^" or token[index] in "²³¹⁰⁴⁵⁶⁷⁸⁹⁺⁻":
+            parts.append(r"\s*")
+            parts.append(re.escape(token[index]))
+            parts.append(r"\s*")
+            index += 1
+            continue
+        if (
+            token[index] in "xX"
+            and index > 0
+            and (token[index - 1].isdigit() or token[index - 1] == ".")
+            and index + 1 < len(token)
+            and token[index + 1].isdigit()
+        ):
+            parts.append(r"\s*")
+            parts.append(re.escape(token[index]))
+            parts.append(r"\s*")
+            index += 1
+            continue
+        if (
+            token[index] in _SINGLE_UNIT_CHARS
+            and index > 0
+            and (token[index - 1].isdigit() or token[index - 1] in "%％")
+            and (index + 1 == len(token) or not token[index + 1].isalpha())
+        ):
             parts.append(r"\s*")
             parts.append(re.escape(token[index]))
             index += 1
@@ -1291,11 +1353,33 @@ def _flex_token(token: str) -> str:
     return "".join(parts)
 
 
+_VALUE_MARKS = frozenset("×·*xX±")
+
+
 def _is_numeric_affix(token: str) -> bool:
     folded = token.casefold()
-    if folded[:1] in {"%", "％", "℃"}:
+    if folded[:1] in {"%", "％", "℃", "‰"}:
+        return True
+    if any(char in "²³¹⁰⁴⁵⁶⁷⁸⁹⁺⁻" for char in token) and token[:1].isdigit():
+        return True
+    if re.fullmatch(r"(?:\^|\*\*)[+\-−]?\d+", token):
+        return True
+    if re.fullmatch(r"10(?:\^|\*\*)[+\-−]?\d+", token):
         return True
     return folded in {item.casefold() for item in _UNIT_TOKENS}
+
+
+def _loose_numeric_join(word: str, nxt: str) -> bool:
+    """Whitespace around a unit, percent, power, or uncertainty is typesetting."""
+    if _is_numeric_affix(nxt) or _is_numeric_affix(word):
+        return True
+    if word in _VALUE_MARKS and (nxt[:1].isdigit() or nxt[:1] in "^"):
+        return True
+    if nxt in _VALUE_MARKS and word[-1:].isdigit():
+        return True
+    if len(nxt) == 1 and nxt in _SINGLE_UNIT_CHARS and word[-1:].isdigit():
+        return True
+    return False
 
 
 def _is_comparator_token(token: str) -> bool:
@@ -1312,7 +1396,7 @@ def _quote_pattern(excerpt: str) -> re.Pattern[str] | None:
         if index + 1 == len(words):
             continue
         nxt = words[index + 1]
-        if _is_numeric_affix(nxt) or (
+        if _loose_numeric_join(word, nxt) or (
             _is_comparator_token(word) and (nxt[:1].isdigit() or nxt[:1] in "+-−.")
         ):
             parts.append(r"\s*")
@@ -1320,7 +1404,7 @@ def _quote_pattern(excerpt: str) -> re.Pattern[str] | None:
             parts.append(r"\s+")
     left = r"(?<!\w)" if words[0][0].isalnum() else ""
     last = words[-1][-1]
-    right = r"(?!\w)" if last.isalnum() or last in "%％℃" else ""
+    right = r"(?!\w)" if last.isalnum() or last in "%％℃‰²³¹⁰⁴⁵⁶⁷⁸⁹⁺⁻" else ""
     return re.compile(left + "".join(parts) + right)
 
 

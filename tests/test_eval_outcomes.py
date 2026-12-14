@@ -267,6 +267,198 @@ class RankAndCvprFailureTests(unittest.TestCase):
             self.assertNotIn("9.5", blob)
             self.assertNotIn("synthetic-rank-bad", blob)
 
+    def test_locked_mode_refuses_a_shrunk_denominator(self) -> None:
+        rank_eval = _rank_eval()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cache = root / "cache"
+            _rank_paper(cache, "synthetic-rank-a", 2.0, "reject", [1, 3])
+            _rank_paper(cache, "synthetic-rank-b", 8.0, "accept", [8, 10])
+            _rank_paper(cache, "synthetic-rank-c", 5.0, "accept", [6, 6])
+            complete = root / "complete.json"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = rank_eval.main(
+                    ["--cache", str(cache), "--output", str(complete), "--fixed-set", "none", "--resamples", "8"]
+                )
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(complete.read_text(encoding="utf-8"))["n"], 3)
+            (cache / "papers" / "synthetic-rank-c" / "heldout" / "human.json").unlink()
+            missing = root / "missing.json"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = rank_eval.main(
+                    ["--cache", str(cache), "--output", str(missing), "--fixed-set", "none", "--resamples", "8"]
+                )
+            self.assertEqual(code, 2)
+            self.assertFalse(missing.is_file())
+            short = root / "short"
+            _rank_paper(short, "synthetic-rank-a", 2.0, "reject", [1, 3])
+            _rank_paper(short, "synthetic-rank-b", 8.0, "accept", [8, 10])
+            _rank_paper(short, "synthetic-rank-c", 5.0, "accept", [6, 6])
+            human = short / "papers" / "synthetic-rank-c" / "heldout" / "human.json"
+            human.write_text(json.dumps({"decision": "accept", "ratings": [6]}), encoding="utf-8")
+            short_output = root / "short.json"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = rank_eval.main(
+                    ["--cache", str(short), "--output", str(short_output), "--fixed-set", "none", "--resamples", "8"]
+                )
+            self.assertEqual(code, 2)
+            self.assertFalse(short_output.is_file())
+            listed = root / "listed"
+            _rank_paper(listed, "synthetic-rank-a", 2.0, "reject", [1, 3])
+            _rank_paper(listed, "synthetic-rank-b", 8.0, "accept", [8, 10])
+            id_file = root / "ids.json"
+            id_file.write_text(
+                json.dumps(["synthetic-rank-a", "synthetic-rank-b", "synthetic-rank-missing"]),
+                encoding="utf-8",
+            )
+            listed_output = root / "listed.json"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = rank_eval.main(
+                    [
+                        "--cache",
+                        str(listed),
+                        "--ids",
+                        str(id_file),
+                        "--output",
+                        str(listed_output),
+                        "--fixed-set",
+                        "none",
+                        "--resamples",
+                        "8",
+                    ]
+                )
+            self.assertEqual(code, 2)
+            self.assertFalse(listed_output.is_file())
+
+    def test_failed_and_abstained_scores_stay_out_of_accuracy(self) -> None:
+        rank_eval = _rank_eval()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for state, marker in (("failed", "9.0"), ("abstained", "9.0")):
+                cache = root / state
+                _rank_paper(cache, "synthetic-rank-low", 2.0, "reject", [1, 3])
+                _rank_paper(cache, "synthetic-rank-held", 9.0, "accept", [8, 10], state=state)
+                _rank_paper(cache, "synthetic-rank-high", 8.0, "accept", [8, 8])
+                output = root / f"{state}.json"
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    code = rank_eval.main(
+                        ["--cache", str(cache), "--output", str(output), "--fixed-set", "none", "--resamples", "8"]
+                    )
+                self.assertEqual(code, 2)
+                self.assertFalse(output.is_file())
+                explore = root / f"{state}-explore.json"
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    code = rank_eval.main(
+                        [
+                            "--cache",
+                            str(cache),
+                            "--output",
+                            str(explore),
+                            "--fixed-set",
+                            "none",
+                            "--explore",
+                            "--resamples",
+                            "8",
+                        ]
+                    )
+                self.assertEqual(code, 0)
+                body = json.loads(explore.read_text(encoding="utf-8"))
+                self.assertEqual(body["confirmation"], "explore")
+                self.assertEqual(body["n"], 2)
+                self.assertEqual(body["planned"], 3)
+                self.assertTrue(body["outcomes_balanced"])
+                if state == "failed":
+                    self.assertEqual(body["outcomes"]["eval_error"], 1)
+                else:
+                    self.assertEqual(body["outcomes"]["abstained"], 1)
+                blob = explore.read_text(encoding="utf-8")
+                self.assertNotIn(marker, blob)
+                self.assertNotIn("synthetic-rank-held", blob)
+            failed_only = root / "failed-only"
+            _rank_paper(failed_only, "synthetic-rank-a", 2.0, "reject", [1, 3], state="failed")
+            _rank_paper(failed_only, "synthetic-rank-b", 8.0, "accept", [8, 8], state="failed")
+            failed_output = root / "failed-only.json"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = rank_eval.main(
+                    [
+                        "--cache",
+                        str(failed_only),
+                        "--output",
+                        str(failed_output),
+                        "--fixed-set",
+                        "none",
+                        "--resamples",
+                        "8",
+                    ]
+                )
+            self.assertEqual(code, 2)
+            failed_body = json.loads(failed_output.read_text(encoding="utf-8"))
+            self.assertEqual(failed_body["n"], 0)
+            self.assertIsNone(failed_body["accuracy"])
+            self.assertEqual(failed_body["error_count"], 2)
+            self.assertEqual(failed_body["rows"], [])
+            self.assertNotIn("2.0", failed_output.read_text(encoding="utf-8"))
+            self.assertNotIn("8.0", failed_output.read_text(encoding="utf-8"))
+            abstain_only = root / "abstain-only"
+            _rank_paper(abstain_only, "synthetic-rank-a", 2.0, "reject", [1, 3], state="abstained")
+            _rank_paper(abstain_only, "synthetic-rank-b", 8.0, "accept", [8, 8], state="abstained")
+            abstain_output = root / "abstain-only.json"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = rank_eval.main(
+                    [
+                        "--cache",
+                        str(abstain_only),
+                        "--output",
+                        str(abstain_output),
+                        "--fixed-set",
+                        "none",
+                        "--resamples",
+                        "8",
+                    ]
+                )
+            self.assertEqual(code, 2)
+            abstain_body = json.loads(abstain_output.read_text(encoding="utf-8"))
+            self.assertEqual(abstain_body["n"], 0)
+            self.assertIsNone(abstain_body["accuracy"])
+            self.assertEqual(abstain_body["outcomes"]["abstained"], 2)
+            self.assertEqual(abstain_body["rows"], [])
+            again = root / "abstain-again.json"
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rank_eval.main(
+                    [
+                        "--cache",
+                        str(abstain_only),
+                        "--output",
+                        str(again),
+                        "--fixed-set",
+                        "none",
+                        "--resamples",
+                        "8",
+                    ]
+                )
+            self.assertEqual(
+                json.loads(again.read_text(encoding="utf-8"))["outcomes"],
+                abstain_body["outcomes"],
+            )
+            calibration = root / "calibration"
+            _calibration_paper(calibration, "fixture-fail", state="failed", our_bin=3)
+            _calibration_paper(calibration, "fixture-abs", state="abstained", our_bin=8)
+            _calibration_paper(calibration, "fixture-ok", state="scored", our_bin=6)
+            metrics = write_calibration(calibration, calibration / "calibration_report.md")
+            self.assertEqual(metrics["n"], 1)
+            self.assertEqual(metrics["error_count"], 1)
+            self.assertEqual(metrics["outcomes"]["abstained"], 1)
+            self.assertEqual(metrics["outcomes"]["scored"], 1)
+            self.assertEqual(metrics["planned"], 3)
+            self.assertTrue(metrics["outcomes_balanced"])
+            self.assertIsNone(metrics["accuracy"])
+            text = (calibration / "calibration_report.md").read_text(encoding="utf-8")
+            self.assertNotIn("fixture-fail", text)
+            self.assertNotIn("fixture-abs", text)
+            repeated = write_calibration(calibration, calibration / "calibration_report.md")
+            self.assertEqual(repeated["outcomes"], metrics["outcomes"])
+            self.assertEqual(repeated["n"], metrics["n"])
+
     def test_cvpr_stale_error_score_leaves_the_denominator(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             cache = _cvpr_cache(

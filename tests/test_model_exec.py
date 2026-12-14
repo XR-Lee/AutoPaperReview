@@ -1566,6 +1566,65 @@ class ExcerptMatchTests(unittest.TestCase):
                 anchor = locate_excerpt(excerpt, manuscript=source, manuscript_sha="a" * 64, snapshots=[])
                 self.assertIsNotNone(anchor)
 
+    def test_single_letter_units_powers_and_uncertainty_keep_their_meaning(self) -> None:
+        truncated = (
+            ("3", "The current is 3 A in the loop."),
+            ("3", "The current is 3A in the loop."),
+            ("3", "The current is 3\u00a0A in the loop."),
+            ("3", "The current is 3\nA in the loop."),
+            ("3", "The length is 3 m on the bench."),
+            ("3", "The wait is 3 s in the loop."),
+            ("3", "The mass is 3 g on the scale."),
+            ("5", "The bias is 5 V on the rail."),
+            ("10", "The load is 10 N on the hook."),
+            ("2", "The work is 2 J in the tray."),
+            ("1.2", "The gap is 1.2×10^3 in the tray."),
+            ("1.2", "The gap is 1.2 × 10^3 in the tray."),
+            ("1.2", "The gap is 1.2·10^3 in the tray."),
+            ("1.2", "The gap is 1.2 x 10^3 in the tray."),
+            ("10", "The count is 10² in the tray."),
+            ("2", "The ratio is 2^10 in the tray."),
+            ("3", "The reading is 3±1 in the tray."),
+            ("3", "The reading is 3 ± 1 in the tray."),
+            ("95", "Coverage reached 95‰ of the tiles."),
+            ("3 m", "The current is 3 mA in the wire."),
+            ("3", "The current is 3 mA in the wire."),
+        )
+        successes = 0
+        for excerpt, source in truncated:
+            anchor = locate_excerpt(excerpt, manuscript=source, manuscript_sha="a" * 64, snapshots=[])
+            if anchor is not None:
+                successes += 1
+        self.assertEqual(successes, 0)
+        complete = (
+            ("3 A", "The current is 3 A in the loop."),
+            ("3 A", "The current is 3\nA in the loop."),
+            ("3A", "The current is 3A in the loop."),
+            ("5 V", "The bias is 5 V on the rail."),
+            ("3 m", "The length is 3 m on the bench."),
+            ("1.2×10^3", "The gap is 1.2×10^3 in the tray."),
+            ("1.2 × 10^3", "The gap is 1.2×10^3 in the tray."),
+            ("1.2×10^3", "The gap is 1.2 × 10^3 in the tray."),
+            ("1.2 x 10^3", "The gap is 1.2x10^3 in the tray."),
+            ("10²", "The count is 10² in the tray."),
+            ("2^10", "The ratio is 2^10 in the tray."),
+            ("3±1", "The reading is 3 ± 1 in the tray."),
+            ("3 ± 1", "The reading is 3±1 in the tray."),
+            ("95‰", "Coverage reached 95‰ of the tiles."),
+            ("10 kg", "The mass is 10\nkg on the scale."),
+            ("18 clay", "Setup.\n18 clay markers are counted."),
+            ("3", "The count is 3 samples in the tray."),
+            ("3", "See 3 a day on the bench."),
+            ("3", "See Figure 3. A later trial used the same tray."),
+            ("Figure 3", "See Figure 3A for the tray."),
+            ("3", "See Figure 3A for the tray."),
+            ("3 mA", "The current is 3 mA in the wire."),
+        )
+        for excerpt, source in complete:
+            with self.subTest(excerpt=excerpt):
+                anchor = locate_excerpt(excerpt, manuscript=source, manuscript_sha="a" * 64, snapshots=[])
+                self.assertIsNotNone(anchor)
+
     def test_fuzzy_evidence_keeps_values_comparisons_and_negation(self) -> None:
         for written, quoted in (
             ("0.125", "0.152"),

@@ -100,6 +100,9 @@ def _records(
             if strict:
                 raise FixedEvalError("error-state score is not a locked rank")
             continue
+        status = _directory_status(human_path)
+        if status.get("state") in {"abstained", "skipped"} or status.get("abstained") is True:
+            continue
         if forum_id in seen:
             if strict:
                 raise FixedEvalError("duplicate score record")
@@ -191,6 +194,10 @@ def _label_rank_input(cache: Path, forum_id: str, score: dict) -> str:
     status = _read_json_dict(paper / "status.json")
     if record_blocks_accuracy(status, score or None):
         return "eval_error"
+    if status.get("state") == "skipped":
+        return "skipped"
+    if status.get("state") == "abstained" or status.get("abstained") is True:
+        return "abstained"
     human = _read_json_dict(paper / "heldout" / "human.json")
     ratings = human.get("ratings") or []
     if human.get("decision") in {"accept", "reject"} and len(ratings) >= 2:
@@ -589,6 +596,19 @@ def _run(args, output):
     if outcome["planned"] > 0 and outcome["scored"] == 0:
         _reject_empty()
         return 2
+    if strict and fixed_meta is None:
+        if wanted is not None:
+            target = set(wanted)
+        else:
+            target = {path.parents[1].name for path in cache.glob("papers/*/project/our_score.json")}
+            target.update(baseline_scores or {})
+        scored_ids = {str(record["forum_id"]) for record in records}
+        if scored_ids != target:
+            print(
+                f"locked set incomplete: scored {len(scored_ids)} of {len(target)}",
+                file=sys.stderr,
+            )
+            return 2
     if fixed_meta is not None and not args.explore:
         scored = {str(record["forum_id"]) for record in records}
         if scored != wanted:

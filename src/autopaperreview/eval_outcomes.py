@@ -53,16 +53,16 @@ def summarize_labels(labels: Sequence[str], *, accuracy: float | None = None) ->
 def record_blocks_accuracy(status: Mapping[str, Any] | None, score: Mapping[str, Any] | None) -> bool:
     """True when a stored score must not enter an accuracy denominator.
 
-    A status of ``error``, or an error flag left on the score itself, blocks
-    the row. A missing status does not. Callers still decide whether a clean
-    score is usable.
+    A status of ``error`` or ``failed``, or an error flag left on the score
+    itself, blocks the row. A missing status does not. Callers still decide
+    whether a clean score is usable.
     """
     state = dict(status or {})
-    if state.get("state") == "error" or state.get("eval_error") is True:
+    if state.get("state") in {"error", "failed"} or state.get("eval_error") is True:
         return True
     if not isinstance(score, Mapping):
         return False
-    if score.get("state") == "error" or score.get("eval_error") is True:
+    if score.get("state") in {"error", "failed"} or score.get("eval_error") is True:
         return True
     message = score.get("error")
     return isinstance(message, str) and bool(message.strip())

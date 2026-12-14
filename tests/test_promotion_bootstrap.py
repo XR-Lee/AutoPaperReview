@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import unittest
 
-from autopaperreview.rank_metrics import SAMPLING_FLOOR, bootstrap_interval, format_interval
+from autopaperreview.rank_metrics import (
+    SAMPLING_FLOOR,
+    assess_interval,
+    bootstrap_interval,
+    format_interval,
+)
 from benchmarks.promotion.paired_bootstrap import (
     intervals_allow_pass,
     paired_difference,
@@ -181,6 +186,18 @@ class IntervalValidityTest(unittest.TestCase):
         )
         self.assertFalse(intervals_allow_pass([(drop, True)])["pass"])
         self.assertEqual(intervals_allow_pass([(drop, True)])["worse"], 1)
+
+    def test_a_finite_interval_without_resample_counts_cannot_pass(self) -> None:
+        bare = {"point": 0.0, "low": -0.1, "high": 0.1}
+        self.assertFalse(assess_interval(bare)["comparable"])
+        self.assertFalse(intervals_allow_pass([(bare, True)])["pass"])
+        only_defined = {**bare, "defined_resamples": 10}
+        self.assertFalse(assess_interval(only_defined)["comparable"])
+        counted = {**bare, "defined_resamples": 10, "resamples": 10}
+        self.assertTrue(assess_interval(counted)["comparable"])
+        self.assertFalse(assess_interval(counted)["degenerate"])
+        self.assertTrue(intervals_allow_pass([(counted, False)])["pass"])
+        self.assertIn("10/10", format_interval(counted))
 
 
 if __name__ == "__main__":
