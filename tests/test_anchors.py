@@ -7,6 +7,8 @@ import unittest
 
 from pydantic import ValidationError
 
+from autopaperreview.hashing import sha256_bytes
+
 from autopaperreview.anchors import (
     ANCHOR_IDS,
     AUDIT_CHECK_IDS,
@@ -937,7 +939,17 @@ class RebuttalPanelTests(unittest.TestCase):
         packet = _synthetic_packet(source)
         shown, record = full_text_packet(packet)
         self.assertEqual(shown, packet)
-        self.assertEqual(record, {"source_chars": len(source.strip()), "shown_chars": len(source.strip()), "cut": "none"})
+        digest = sha256_bytes(source.strip().encode("utf-8"))
+        self.assertEqual(
+            record,
+            {
+                "source_chars": len(source.strip()),
+                "shown_chars": len(source.strip()),
+                "cut": "none",
+                "source_sha256": digest,
+                "shown_sha256": digest,
+            },
+        )
         self.assertIn("REFERENCES", shown)
         self.assertIn("Synthetic reference entry 19.", shown)
         self.assertIn("Synthetic appendix line.", shown)
@@ -951,6 +963,8 @@ class RebuttalPanelTests(unittest.TestCase):
         self.assertEqual(found["cut"], "cap")
         self.assertEqual(found["shown_chars"], 500)
         self.assertEqual(found["source_chars"], len(source.strip()))
+        self.assertEqual(found["source_sha256"], sha256_bytes(source.strip().encode("utf-8")))
+        self.assertNotEqual(found["source_sha256"], found["shown_sha256"])
         self.assertIn(MAIN_TEXT_CAP_MARKER, text)
         self.assertNotIn(MAIN_TEXT_END_MARKER, text)
         self.assertIn("## Route Instructions", text)
@@ -967,10 +981,33 @@ class RebuttalPanelTests(unittest.TestCase):
         self.assertIn(MAIN_TEXT_CAP_MARKER + "\n\n## Figures", text)
         exact = "x" * 500
         text, found = full_text_packet(_synthetic_packet(exact), max_chars=500)
-        self.assertEqual(found, {"source_chars": 500, "shown_chars": 500, "cut": "none"})
+        exact_digest = sha256_bytes(exact.encode("utf-8"))
+        self.assertEqual(
+            found,
+            {
+                "source_chars": 500,
+                "shown_chars": 500,
+                "cut": "none",
+                "source_sha256": exact_digest,
+                "shown_sha256": exact_digest,
+            },
+        )
         self.assertEqual(text, _synthetic_packet(exact))
         plain = "# Review Route M9: no manuscript access\n\n## Route Instructions\n\nNothing.\n"
-        self.assertEqual(full_text_packet(plain), (plain, {"source_chars": 0, "shown_chars": 0, "cut": "none"}))
+        empty = sha256_bytes(b"")
+        self.assertEqual(
+            full_text_packet(plain),
+            (
+                plain,
+                {
+                    "source_chars": 0,
+                    "shown_chars": 0,
+                    "cut": "none",
+                    "source_sha256": empty,
+                    "shown_sha256": empty,
+                },
+            ),
+        )
         with self.assertRaises(ValueError):
             full_text_packet(plain, max_chars=0)
 

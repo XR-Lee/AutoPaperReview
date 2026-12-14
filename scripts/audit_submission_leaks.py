@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from autopaperreview.iclr_anonymize import audit_by_tier  # noqa: E402
+from autopaperreview.input_view import compare_views  # noqa: E402
 
 
 def _rows_from_tier_dirs(root: Path) -> list[dict[str, str]]:
@@ -75,7 +76,31 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="count markers before anonymization; the default counts residuals after it",
     )
+    parser.add_argument(
+        "--compare-visible",
+        nargs=2,
+        metavar=("LEFT", "RIGHT"),
+        help="aggregate same-input check of two visible-view files; prints counts only",
+    )
     args = parser.parse_args(argv)
+    if args.compare_visible:
+        left, right = (Path(item) for item in args.compare_visible)
+
+        def _views(path: Path) -> list:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict):
+                payload = payload.get("views") or payload.get("papers") or []
+            if not isinstance(payload, list):
+                raise ValueError("visible view file must be a list")
+            return payload
+
+        try:
+            report = compare_views(_views(left), _views(right))
+        except (OSError, ValueError, TypeError):
+            print("visible view files must be JSON lists of records", file=sys.stderr)
+            return 2
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report.get("same_input_pass") else 2
     if args.texts_dir and args.manifest:
         print("pass either --texts-dir or --manifest, not both", file=sys.stderr)
         return 2
