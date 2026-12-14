@@ -1194,44 +1194,226 @@ def _fuzzy_normalized_span(
     return origins[start], origins[end - 1] + 1
 
 
-def _literal_excerpt_start(excerpt: str, source: str) -> int:
+# A quote may change whitespace. It may not drop a sign, decimal, percent,
+# exponent, comparison, or unit that changes the value.
+_COMPARATOR_TOKENS = ("<=", ">=", "!=", "==", "≤", "≥", "≠", "≈", "~", "<", ">")
+_UNIT_TOKENS = (
+    "kHz", "MHz", "GHz", "kPa", "MPa", "mV", "kV", "mA", "kW", "kN", "kJ", "mL",
+    "kg", "mg", "km", "cm", "mm", "ms", "Hz", "mol", "Pa", "dB", "px", "pt", "pp",
+    "°C", "percent",
+)
+_UNIT_PATTERN = "(?:" + "|".join(re.escape(token) for token in sorted(_UNIT_TOKENS, key=len, reverse=True)) + ")"
+_NUMERIC_EXPRESSION = re.compile(
+    r"(?<![\w.])"
+    r"(?:(?:<=|>=|!=|==|≤|≥|≠|≈|~|<|>)\s*)?"
+    + _NUMBER.pattern
+    + r"(?:\s*(?:%|％|℃))?"
+    + r"(?:\s*" + _UNIT_PATTERN + r"\b)?",
+    re.IGNORECASE,
+)
+
+
+def _splits_number(source: str, offset: int) -> bool:
+    """True when ``offset`` lies strictly inside one numeric token."""
+    spans = [match.span() for match in _NUMBER.finditer(source)]
+    index = bisect_left(spans, (offset,)) - 1
+    if index < 0:
+        return False
+    left, right = spans[index]
+    return left < offset < right
+
+
+def _cuts_numeric_expression(source: str, start: int, end: int) -> bool:
+    """True when an endpoint of ``[start, end)`` lies inside a sign, number, percent, or unit.
+
+    A span that fully contains an expression, or that sits entirely outside it,
+    is not a cut. A span that starts or stops in the middle of one is.
+    """
+    if start < 0 or end < start or end > len(source):
+        return True
+    for match in _NUMERIC_EXPRESSION.finditer(source):
+        left, right = match.span()
+        if (left < start < right) or (left < end < right):
+            return True
+    return False
+
+
+def _numeric_literal_key(text: str) -> tuple[str, ...]:
+    folded = " ".join(text.translate(_DASH_TRANSLATION).casefold().split())
+    # Whitespace around an exponent marker is typesetting, not a different value.
+    folded = re.sub(
+        r"(?<=[\d.])\s*([e])\s*([+\-])?\s*(?=\d)",
+        lambda match: match.group(1) + (match.group(2) or ""),
+        folded,
+    )
+    return tuple(_EVIDENCE_LITERALS.findall(folded))
+
+
+def _flex_token(token: str) -> str:
+    """Escape one quote token and allow whitespace at numeric joints."""
+    parts: list[str] = []
+    index = 0
+    units = sorted(_UNIT_TOKENS, key=len, reverse=True)
+    while index < len(token):
+        comparator = next((item for item in _COMPARATOR_TOKENS if token.startswith(item, index)), "")
+        if comparator and (index == 0 or not token[index - 1].isalnum()):
+            parts.append(re.escape(comparator))
+            parts.append(r"\s*")
+            index += len(comparator)
+            continue
+        if token[index] in "%％℃":
+            parts.append(r"\s*")
+            parts.append(re.escape(token[index]))
+            index += 1
+            continue
+        unit = next((item for item in units if token.startswith(item, index)), "")
+        if unit and index > 0 and (token[index - 1].isdigit() or token[index - 1] in "%％"):
+            parts.append(r"\s*")
+            parts.append(re.escape(unit))
+            index += len(unit)
+            continue
+        if token[index] in "eE" and index > 0 and (token[index - 1].isdigit() or token[index - 1] == "."):
+            parts.append(token[index])
+            index += 1
+            parts.append(r"\s*")
+            if index < len(token) and token[index] in "+-−":
+                parts.append(re.escape(token[index]))
+                parts.append(r"\s*")
+                index += 1
+            continue
+        parts.append(re.escape(token[index]))
+        index += 1
+    return "".join(parts)
+
+
+def _is_numeric_affix(token: str) -> bool:
+    folded = token.casefold()
+    if folded[:1] in {"%", "％", "℃"}:
+        return True
+    return folded in {item.casefold() for item in _UNIT_TOKENS}
+
+
+def _is_comparator_token(token: str) -> bool:
+    return token in _COMPARATOR_TOKENS or (token[:1] in "<>≤≥≠≈~" and not token[:1].isalnum())
+
+
+def _quote_pattern(excerpt: str) -> re.Pattern[str] | None:
+    words = excerpt.split()
+    if not words:
+        return None
+    parts: list[str] = []
+    for index, word in enumerate(words):
+        parts.append(_flex_token(word))
+        if index + 1 == len(words):
+            continue
+        nxt = words[index + 1]
+        if _is_numeric_affix(nxt) or (
+            _is_comparator_token(word) and (nxt[:1].isdigit() or nxt[:1] in "+-−.")
+        ):
+            parts.append(r"\s*")
+        else:
+            parts.append(r"\s+")
+    left = r"(?<!\w)" if words[0][0].isalnum() else ""
+    last = words[-1][-1]
+    right = r"(?!\w)" if last.isalnum() or last in "%％℃" else ""
+    return re.compile(left + "".join(parts) + right)
+
+
+def _span_keeps_value(excerpt: str, source: str, start: int, end: int) -> bool:
+    if _cuts_numeric_expression(source, start, end):
+        return False
+    if _splits_number(source, start) or _splits_number(source, end):
+        return False
+    return _numeric_literal_key(excerpt) == _numeric_literal_key(source[start:end])
+
+
+def _exact_uncut_span(excerpt: str, source: str) -> tuple[int, int] | None:
     if not excerpt:
-        return -1
-    start = source.find(excerpt)
-    if start < 0:
-        return start
-    # Only boundaries touching a digit or numeric punctuation could split a
-    # value. Ordinary quotations take the existing substring fast path.
-    if not (re.match(r"[+−-]?\.?\d", excerpt) or re.search(r"\d[.,]?$", excerpt)):
-        return start
-    spans = [m.span() for m in _NUMBER.finditer(source)]
+        return None
+    start = 0
+    while True:
+        found = source.find(excerpt, start)
+        if found < 0:
+            return None
+        end = found + len(excerpt)
+        if _span_keeps_value(excerpt, source, found, end):
+            return found, end
+        start = found + 1
 
-    def splits_value(offset: int) -> bool:
-        index = bisect_left(spans, (offset,)) - 1
-        return index >= 0 and offset < spans[index][1]
 
-    while start >= 0:
-        if not splits_value(start) and not splits_value(start + len(excerpt)):
-            return start
-        start = source.find(excerpt, start + 1)
+def _flex_spans(excerpt: str, source: str) -> list[tuple[int, int]]:
+    pattern = _quote_pattern(excerpt.strip())
+    if pattern is None:
+        return []
+    found: list[tuple[int, int]] = []
+    for match in pattern.finditer(source):
+        start, end = match.span()
+        if _span_keeps_value(excerpt, source, start, end):
+            found.append((start, end))
+    return found
+
+
+def _literal_excerpt_start(excerpt: str, source: str) -> int:
+    span = _exact_uncut_span(excerpt, source)
+    if span is not None:
+        return span[0]
+    flexed = _flex_spans(excerpt, source)
+    if flexed:
+        return flexed[0][0]
     return -1
 
 
+def faithful_quote_spans(excerpt: str, source: str) -> list[tuple[int, int]]:
+    """Spans of one quote. Whitespace may differ. A truncated value does not match."""
+    text = excerpt.strip()
+    if not text:
+        return []
+    spans = _flex_spans(text, source)
+    if spans:
+        return list(dict.fromkeys(spans))
+    needle, _needle_origins = _normalize_with_origins(text)
+    normalized, origins = _normalize_with_origins(source)
+    if not needle or not origins:
+        return []
+    mapped: list[tuple[int, int]] = []
+    for start, end in _flex_spans(needle, normalized):
+        if end <= start or end > len(origins):
+            continue
+        origin = (origins[start], origins[end - 1] + 1)
+        if _span_keeps_value(text, source, origin[0], origin[1]):
+            mapped.append(origin)
+    return list(dict.fromkeys(mapped))
+
+
 def _resolve_span(excerpt: str, source: str, *, allow_fuzzy: bool = True) -> tuple[int, int, bool] | None:
-    """Return source offsets and whether the excerpt was an exact substring."""
-    start = _literal_excerpt_start(excerpt, source)
-    if start >= 0:
-        return start, start + len(excerpt), True
+    """Return source offsets and whether the excerpt was an exact substring.
+
+    Whitespace inside a number, before a percent or unit, or after a comparison
+    may differ. A span that cuts a sign, decimal, exponent, percent, comparison,
+    or unit is not a match.
+    """
+    if excerpt:
+        found = _exact_uncut_span(excerpt, source)
+        if found is None:
+            flexed = _flex_spans(excerpt, source)
+            found = flexed[0] if flexed else None
+        if found is not None:
+            start, end = found
+            return start, end, source[start:end] == excerpt
     needle, _needle_origins = _normalize_with_origins(excerpt.strip())
     normalized, origins = _normalize_with_origins(source)
-    start = _literal_excerpt_start(needle, normalized) if needle and origins else -1
-    if start >= 0:
-        end = start + len(needle)
-        return origins[start], origins[end - 1] + 1, False
+    if needle and origins:
+        found = _exact_uncut_span(needle, normalized)
+        if found is None:
+            flexed = _flex_spans(needle, normalized)
+            found = flexed[0] if flexed else None
+        if found is not None:
+            start, end = found
+            return origins[start], origins[end - 1] + 1, False
     if not allow_fuzzy:
         return None
     fuzzy = _fuzzy_normalized_span(needle, normalized, origins)
-    if fuzzy is None:
+    if fuzzy is None or _cuts_numeric_expression(source, fuzzy[0], fuzzy[1]):
         return None
     return fuzzy[0], fuzzy[1], False
 
