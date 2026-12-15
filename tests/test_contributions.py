@@ -685,5 +685,335 @@ Later text must stay outside the second contribution.
         )
 
 
+def _gap(left: str, right: str) -> str:
+    return f"{left}    {right}"
+
+
+# Synthetic layouts only. Lengths are what a full introduction list should return.
+RECOVERY_CASES: list[tuple[str, str, int]] = [
+    (
+        "experiments sentence",
+        """
+Our contributions are:
+1. We release a labelled corpus of short messages for the toy task.
+2. We propose a calibration method for streaming filters in this fixture.
+3. Experiments on four languages show a stable gain for the toy filter
+under a fixed split and a public protocol.
+4. We publish the code and the labelled split for the toy task.
+""",
+        4,
+    ),
+    (
+        "running header",
+        """
+1 Introduction
+Our contributions are:
+(1) We release a labelled corpus of short messages for the toy task.
+(2) We propose a calibration method for streaming filters in this fixture.
+1 Introduction
+(3) We report a study across four languages on that same corpus.
+(4) We publish the code and the labelled split for the toy task.
+""",
+        4,
+    ),
+    (
+        "page break",
+        """
+Our contributions are:
+(1) We release a labelled corpus of short messages
+-- 2 of 10 --
+Anonymous CVPR submission
+across four languages with a fixed public split.
+(2) We propose a calibration method for streaming filters in this fixture.
+(3) We report a study across four languages on that same corpus.
+(4) We publish the code and the labelled split for the toy task.
+""",
+        4,
+    ),
+    (
+        "short capitalized item",
+        """
+Our contributions are:
+(1) We propose a fixture planner that models a toy signal over a long horizon.
+(2) We design a calibration method for streaming filters in this fixture.
+(3) Extensive experiments confirm the gain.
+(4) We publish the code and the labelled split for the toy task.
+""",
+        4,
+    ),
+    (
+        "dotted labels",
+        """
+Our contributions are:
+1. Dataset
+We release a labelled corpus of short messages for the toy task.
+2. Method
+We propose a calibration method for streaming filters in this fixture.
+3. Experiments
+We report a study across four languages on that same corpus.
+4. Code
+We publish the labelled split and the implementation for the toy task.
+
+2. Related Work
+Prior filters stay outside.
+""",
+        4,
+    ),
+    (
+        "paren labels",
+        """
+Our contributions are:
+(1) Dataset
+We release a labelled corpus of short messages for the toy task.
+(2) Method
+We propose a calibration method for streaming filters in this fixture.
+(3) Experiments
+We report a study across four languages on that same corpus.
+(4) Code
+We publish the labelled split and the implementation for the toy task.
+""",
+        4,
+    ),
+    (
+        "ordinal paragraph",
+        """
+In summary, our contributions are as follows.
+First, we release a labelled corpus of short messages for the toy task and a fixed split.
+Second, we propose a calibration method for streaming filters on that corpus.
+Third, we report a study across four languages using the same fixed split.
+Finally, we publish the code and the labelled split for the toy task.
+""",
+        4,
+    ),
+    (
+        "ordinal finally",
+        """
+Our contributions are:
+First, we release a labelled corpus of short messages for the toy task and a fixed split.
+Second, we propose a calibration method for streaming filters on that corpus.
+Finally, we publish the code and the labelled split for the toy task.
+""",
+        3,
+    ),
+    (
+        "line numbers",
+        """
+Our contributions are as follows:
+12 1. We release a labelled corpus of short messages for the toy task.
+13 2. We propose a calibration method for streaming filters in this fixture.
+14 3. We report a study across four languages on that same corpus.
+15 4. We publish the code and the labelled split for the toy task.
+""",
+        4,
+    ),
+    (
+        "wrapped number",
+        """
+Our contributions are:
+1. We release a labelled corpus of
+2. short messages drawn from four languages and a fixed public split.
+2. We propose a calibration method for streaming filters on that corpus.
+3. We report a study across four languages using the same fixed split.
+4. We publish the code and the labelled split for the toy task.
+""",
+        4,
+    ),
+        (
+            "two columns",
+            "\n".join(
+                [
+                    _gap("Our contributions are as follows.", "Prior notes stay in the other column."),
+                    _gap("(1) We release a labelled corpus of short", "(3) We report a study across four"),
+                    _gap("messages across four languages.", "languages with a fixed public split."),
+                    _gap("(2) We propose a calibration method for", "(4) We publish code and the labelled"),
+                    _gap("streaming filters on that same corpus.", "split used by the study above."),
+                    _gap("2. Related Work", "MarginNote should stay outside."),
+                ]
+            ),
+            4,
+        ),
+        (
+            "two columns mixed claims",
+            "\n".join(
+                [
+                    _gap("Our contributions are as follows.", "Notes in the other column stay out."),
+                    _gap("(1) We release a labelled corpus of short", "(3) Extensive experiments cover four"),
+                    _gap("messages across four languages.", "languages and a fixed public split."),
+                    _gap("(2) We propose a calibration method for", "(4) Code and the labelled split are"),
+                    _gap("streaming filters on that same corpus.", "released for this two-column fixture."),
+                ]
+            ),
+            4,
+        ),
+    (
+        "longer claim list",
+        """
+1. Introduction
+Our main contribution is a careful benchmark of toy filters.
+(1) We sketch a tiny filter for this shorter competing list today.
+(2) We name a tiny baseline for this shorter competing list today.
+(3) We note a third tiny point for this shorter competing list.
+
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) Extensive experiments cover four languages and a fixed public split.
+(4) Code and the labelled split are released for this longer competing list.
+""",
+        4,
+    ),
+    (
+        "soft heading between items",
+        """
+Our contributions are:
+(1) We release a labelled corpus of short messages for the toy task.
+(2) We propose a calibration method for streaming filters in this fixture.
+2. Method
+(3) We report a study across four languages on that same corpus.
+(4) We publish the code and the labelled split for the toy task.
+""",
+        4,
+    ),
+    (
+        "bullets with section words",
+        """
+The contributions of this work are summarized below.
+• Dataset. We release a labelled corpus of short messages for four languages.
+• Method. We propose a calibration method for streaming filters in this fixture.
+• Experiments. We report a study across four languages on that same corpus.
+• Code. We publish the labelled split and the implementation for the toy task.
+""",
+        4,
+    ),
+    (
+        "citations and numbers",
+        """
+The main contributions of this paper are:
+- We release a labelled corpus of 12000 short messages, following the protocol of Smith and Lee [18].
+- We propose a calibration method with a step size of 0.01 for streaming filters.
+- We report a study on benchmarks A and B (Table 3) across four languages.
+- We publish code at a placeholder URL and the labelled split used above.
+""",
+        4,
+    ),
+    (
+        "inline paren",
+        """
+In this paper, our contributions are: (1) We release a labelled corpus of short messages for the toy task. (2) We propose a calibration method for streaming filters. (3) We report a study across four languages with a fixed split. (4) We publish the code and the labelled split.
+""",
+        4,
+    ),
+    (
+        "cvpr-like intro",
+        """
+Anonymous CVPR submission
+1 Introduction
+
+Filtering short messages is a toy problem in this fixture.
+Figure 1. Pipeline: (1) messages are normalised, (2) tokens are hashed, (3) a linear model scores them, (4) scores are calibrated, (5) a threshold is applied.
+
+Our contributions are summarised as follows.
+• We release a labelled corpus of 12000 short messages, following Smith and Lee [18].
+• We propose a calibration method with a step size of 0.01 for streaming filters.
+-- 2 of 9 --
+• We report a study on benchmarks A and B (Table 3) across four languages.
+• We publish the code and the labelled split used by that study.
+
+2. Related Work
+1. A. Author. Filler Note About Registration Methods, 2019.
+2. B. Author. Another Filler Note With Enough Words To Pass, 2020.
+""",
+        4,
+    ),
+]
+
+
+class ContributionRecoveryTests(unittest.TestCase):
+    """Introduction lists stay intact when a line looks like a heading or a column."""
+
+    def test_recovery_cases_return_the_full_list(self) -> None:
+        for name, text, expected in RECOVERY_CASES:
+            with self.subTest(name=name):
+                items = extract_listed_contributions(text)
+                self.assertEqual([item["index"] for item in items], list(range(1, expected + 1)))
+
+    def test_page_furniture_and_headers_stay_out_of_the_item_text(self) -> None:
+        by_name = {name: text for name, text, _expected in RECOVERY_CASES}
+        running = " ".join(_texts(extract_listed_contributions(by_name["running header"])))
+        self.assertNotIn("Introduction", running)
+        broken = " ".join(_texts(extract_listed_contributions(by_name["page break"])))
+        self.assertIn("across four languages", broken)
+        self.assertNotIn("CVPR", broken)
+        self.assertNotIn("2 of 10", broken)
+        wrapped = extract_listed_contributions(by_name["wrapped number"])
+        self.assertIn("short messages", str(wrapped[0]["text"]))
+        self.assertTrue(str(wrapped[1]["text"]).startswith("We propose"))
+
+    def test_columns_citations_and_ordinals_keep_every_claim(self) -> None:
+        by_name = {name: text for name, text, _expected in RECOVERY_CASES}
+        columns = extract_listed_contributions(by_name["two columns"])
+        joined = " ".join(_texts(columns))
+        self.assertIn("messages across four languages", str(columns[0]["text"]))
+        self.assertNotIn("fixed public split", str(columns[0]["text"]))
+        self.assertIn("fixed public split", str(columns[2]["text"]))
+        self.assertNotIn("MarginNote", joined)
+        mixed = extract_listed_contributions(by_name["two columns mixed claims"])
+        self.assertIn("Extensive experiments", str(mixed[2]["text"]))
+        self.assertIn("two-column fixture", str(mixed[3]["text"]))
+        cited = " ".join(_texts(extract_listed_contributions(by_name["citations and numbers"])))
+        for token in ("12000", "[18]", "0.01", "Table 3"):
+            self.assertIn(token, cited)
+        ordinal = " ".join(_texts(extract_listed_contributions(by_name["ordinal paragraph"])))
+        for token in ("corpus", "calibration", "four languages", "labelled split"):
+            self.assertIn(token, ordinal)
+        longer = " ".join(_texts(extract_listed_contributions(by_name["longer claim list"])))
+        self.assertIn("longer competing list", longer)
+        self.assertNotIn("tiny filter", longer)
+
+    def test_cvpr_like_intro_skips_the_caption_and_the_references(self) -> None:
+        by_name = {name: text for name, text, _expected in RECOVERY_CASES}
+        joined = " ".join(_texts(extract_listed_contributions(by_name["cvpr-like intro"])))
+        self.assertIn("12000", joined)
+        self.assertIn("0.01", joined)
+        self.assertIn("Table 3", joined)
+        self.assertNotIn("normalised", joined)
+        self.assertNotIn("hashed", joined)
+        self.assertNotIn("Filler", joined)
+        self.assertNotIn("2 of 9", joined)
+
+    def test_a_following_section_does_not_become_another_contribution(self) -> None:
+        prose = """
+Our contributions are:
+1. We release a labelled corpus of short messages for the toy task.
+2. We propose a calibration method for streaming filters.
+
+3. Experiments
+The protocol is separate and must stay out of the contribution list.
+"""
+        self.assertNotIn("protocol", " ".join(_texts(extract_listed_contributions(prose))).lower())
+        claimed = """
+Our contributions are:
+1. We release a labelled corpus of short messages for the toy task.
+2. We propose a calibration method for streaming filters.
+
+3. Experiments
+We evaluate the toy filter on four languages and this section must stay outside.
+
+4. Conclusion
+We summarise the toy findings in this closing section of the fixture.
+"""
+        joined = " ".join(_texts(extract_listed_contributions(claimed)))
+        self.assertNotIn("stay outside", joined)
+        self.assertNotIn("summarise", joined)
+        narrative = """
+Our main contribution is a benchmark.
+
+The method proceeds as follows.
+First, we normalise the toy messages before they are hashed into buckets for this fixture.
+Second, we hash those tokens into a fixed vocabulary for the method section only.
+Finally, we score each message with a linear model on the toy stream in this fixture.
+"""
+        self.assertEqual(extract_listed_contributions(narrative), [])
+
+
 if __name__ == "__main__":
     unittest.main()
