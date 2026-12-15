@@ -152,6 +152,7 @@ bilingual = true
    - stdout 就是回答。Claude Code `--output-format json` 的外层会被拆开，再从全文、`json` 代码块或最后一个完整对象里取出一个 JSON 对象。schema 校验失败后重试时，上一次的回答和错误信息会合成一个提示词发出。
    - APR 看不到 CLI 把稿件发往何处。这个阶段需要 `allow_remote = true` 和 `network_policy = "allow"`，运行清单会记下稿件离开了这台机器。
    - 命令只传文本，所以 `visual_inspect` 仍然需要 HTTP 端点。重跑时，只有命令行没变，才会复用已经完成的判断；改了 `--effort` 之类的参数，就会重新调用模型。
+   - 命令传输会把发出去的用户消息里的看图要求换成“图不可用，不要声称看过图”，并在运行记录里写下 `modality` 为 `text`。保存的提示包、HTTP 传输和 `visual_inspect` 仍使用原来的看图说明。`python3 scripts/modality_rank_compare.py --prompt-digest` 只打印两份用户消息的摘要，不调用模型。
 
 ```toml
 [stages.params]

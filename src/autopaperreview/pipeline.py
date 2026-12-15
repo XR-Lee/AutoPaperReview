@@ -58,6 +58,15 @@ def _note_manuscript_egress(manifest: RunManifest, metadata: dict[str, Any]) -> 
     manifest.metadata = updated
 
 
+def _note_review_modality(manifest: RunManifest, metadata: dict[str, Any]) -> None:
+    """Record a text-only review. HTTP and vision runs leave the manifest unchanged."""
+    if metadata.get("modality") != "text":
+        return
+    updated = dict(manifest.metadata)
+    updated["modality"] = "text"
+    manifest.metadata = updated
+
+
 def default_registry() -> StageRegistry:
     registry = StageRegistry()
     for handler_type in (
@@ -565,6 +574,7 @@ def _run_locked(
             )
             _replace_stage_record(manifest, completed)
             _note_manuscript_egress(manifest, completed.metadata)
+            _note_review_modality(manifest, completed.metadata)
             save_manifest(manifest, manifest_path)
             _emit(on_event, stage_id=stage.id, status="success", index=index, total=total)
         except AwaitingInput as exc:
@@ -601,6 +611,7 @@ def _run_locked(
             )
             _replace_stage_record(manifest, failed)
             _note_manuscript_egress(manifest, failed_metadata)
+            _note_review_modality(manifest, failed_metadata)
             manifest.ended_at = utc_now()
             save_manifest(manifest, manifest_path)
             _emit(on_event, stage_id=stage.id, status="failed", index=index, total=total)

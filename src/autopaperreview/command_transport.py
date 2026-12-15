@@ -17,6 +17,8 @@ CLI such as Claude Code or Codex CLI:
   stderr, and the adapter recovers the reply. Proposal and leak callers pass
   ``strict=True``: stdout must be exactly one JSON value, and any stderr text
   fails the call before a verdict is read.
+- Figure-inspection sentences are replaced in the user message before this
+  transport runs. This module still sends text only and still refuses a page image.
 
 Sampling settings (``temperature``, ``response_format``) are not passed on.
 APR cannot see where the CLI sends the manuscript, so the session treats a
