@@ -154,6 +154,32 @@ class MainPagesTests(unittest.TestCase):
         with self.assertRaises(ManuscriptPdfError):
             read_manuscript_pdf(self.root / "paper.pdf", main_pages="1-3")
 
+    def test_margin_positions_keep_a_consecutive_body_run(self) -> None:
+        """A body column of consecutive integers is not a margin ruler."""
+        document = pymupdf.open()
+        page = document.new_page(width=612, height=792)
+        for offset in range(25):
+            y = 72 + offset * 16
+            page.insert_text((16, y), f"{offset + 1:03d}", fontsize=8)
+            page.insert_text((72, y), f"Body sentence {offset} stays.", fontsize=9)
+        for offset in range(20):
+            page.insert_text((240, 80 + offset * 14), str(300 + offset), fontsize=9)
+        document.save(str(self.root / "margin.pdf"))
+        document.close()
+        pdf = self.root / "margin.pdf"
+        result = read_manuscript_pdf(pdf)
+        tokens = result.pages[0].split()
+        self.assertNotIn("001", tokens)
+        self.assertNotIn("025", tokens)
+        self.assertIn("300", tokens)
+        self.assertIn("319", tokens)
+        self.assertEqual(result.removed_lines["line_number"], 25)
+        kept = {item["value"] for item in result.preserved_numeric_lines}
+        self.assertEqual(kept, {str(300 + offset) for offset in range(20)})
+        self.assertTrue(all(item["page"] == 1 for item in result.preserved_numeric_lines))
+        # No caption, so this does not depend on table repair.
+        self.assertNotIn("Table", result.text)
+
     def test_a_file_that_is_not_a_pdf_is_rejected(self) -> None:
         text = self.root / "paper.pdf"
         text.write_text("plain text\n", encoding="utf-8")
@@ -181,6 +207,56 @@ class FurnitureTests(unittest.TestCase):
         cleaned, removed = strip_page_furniture(pages)
         self.assertEqual(removed, {})
         self.assertEqual(cleaned, [page.strip() for page in pages])
+
+    def test_margin_runs_keep_table_cells(self) -> None:
+        """Issue 77: a dense ruler must not delete standalone table cells."""
+
+        def page(index: int, *, table: bool = False) -> str:
+            lines = []
+            for offset in range(25):
+                lines += [f"{index * 54 + offset:03d}", f"Body sentence {offset} on page {index}."]
+            if table:
+                lines += [
+                    "Table 1. Runtime and count.",
+                    "Method",
+                    "Points",
+                    "Time (ms)",
+                    "Ours",
+                    "1269",
+                    "100",
+                    "Baseline",
+                    "2048",
+                    "350",
+                ]
+            return "\n".join(lines)
+
+        cleaned, removed = strip_page_furniture([page(index, table=(index == 1)) for index in range(4)])
+        self.assertEqual(removed, {"line_number": 100})
+        tail = cleaned[1].splitlines()[-6:]
+        self.assertEqual(tail, ["Ours", "1269", "100", "Baseline", "2048", "350"])
+        for number in ("1269", "100", "2048", "350"):
+            self.assertIn(number, cleaned[1])
+        self.assertNotIn("\n054\n", f"\n{cleaned[1]}\n")
+
+    def test_a_page_without_a_ruler_keeps_its_numbers(self) -> None:
+        def ruler(index: int) -> str:
+            numbers = [f"{index * 30 + offset:03d}" for offset in range(25)]
+            body = [f"Body sentence {offset} on page {index}." for offset in range(4)]
+            return "\n".join([*numbers[:12], *body, *numbers[12:]])
+
+        supplement = "\n".join(
+            [
+                "Supplement notes about a synthetic grid.",
+                "1269",
+                "100",
+                "2048",
+                "350",
+                "End of the supplement.",
+            ]
+        )
+        cleaned, removed = strip_page_furniture([ruler(0), ruler(1), ruler(2), supplement])
+        self.assertEqual(removed, {"line_number": 75})
+        self.assertEqual(cleaned[3].splitlines()[1:5], ["1269", "100", "2048", "350"])
 
 
 class MainPagesSpecTests(unittest.TestCase):
@@ -217,6 +293,7 @@ class MainPdfProjectTests(unittest.TestCase):
         self.assertNotIn("bead radius", text)
         record = json.loads((project / "source_pdf.json").read_text(encoding="utf-8"))
         self.assertEqual(record["detection"], "outline")
+        self.assertEqual(record["preserved_numeric_lines"], [])
         loaded = load_config(project / "review.toml")
         self.assertEqual([route.id for route in loaded.config.routes], ["M0"])
         stage_types = {stage.type for stage in loaded.config.stages}

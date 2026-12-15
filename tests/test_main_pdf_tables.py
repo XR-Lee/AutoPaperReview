@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from autopaperreview import main_pdf
+
+try:
+    import pymupdf
+except ImportError:  # pragma: no cover - the pdf extra is installed in CI
+    pymupdf = None
 
 _EXPECTED_ROWS = (
     "Agent Heat Rate Drift Cost Size",
@@ -32,6 +36,29 @@ _PROSE = (
     "Right begins beside a cardboard box.",
     "Right finishes with a painted tile.",
     "Lower left follows the measurements.",
+    "Lower right ends the exercise.",
+)
+# Issue 82: a full-width six-column grid whose reading order is column by column.
+_QUALITY_COLUMNS = (
+    ("Method", "Baseline-A", "Baseline-B", "Ours"),
+    ("PSNR", "21.3", "22.0", "23.4"),
+    ("SSIM", "0.71", "0.74", "0.81"),
+    ("LPIPS", "0.42", "0.38", "0.29"),
+    ("CD", "1.20", "1.05", "0.77"),
+    ("Time", "80", "95", "70"),
+)
+_QUALITY_ROWS = (
+    "Method PSNR SSIM LPIPS CD Time",
+    "Baseline-A 21.3 0.71 0.42 1.20 80",
+    "Baseline-B 22.0 0.74 0.38 1.05 95",
+    "Ours 23.4 0.81 0.29 0.77 70",
+)
+_QUALITY_PROSE = (
+    "Left column discusses synthetic beads.",
+    "Left column ends before the grid.",
+    "Right column discusses synthetic beads.",
+    "Right column ends before the grid.",
+    "Lower left follows the grid.",
     "Lower right ends the exercise.",
 )
 
@@ -59,6 +86,25 @@ def _page(kind: str) -> list[str]:
         for x, cells in zip(columns, _COLUMN_STREAMS, strict=True):
             page.extend(_text(x, baseline - pitch * i, cell, font) for i, cell in enumerate(cells))
     page.extend([_text(43, 551, _PROSE[4]), _text(325, 551, _PROSE[5])])
+    return page
+
+
+def _quality_page() -> list[str]:
+    """Compact six-column grid from issue 82, drawn at 6 pt under two columns."""
+    page = [_text(43, 740, "Synthetic quality exercise", 12)]
+    for x, start in ((43, 0), (325, 2)):
+        page.extend(_text(x, 712 - 12 * i, _QUALITY_PROSE[start + i]) for i in range(2))
+    columns = [48, 139, 236, 336, 436, 538]
+    pitch = 8
+    top, end = 634, 582
+    page.extend([_text(43, 648, "Table 1. Synthetic quality."), "0.35 w"])
+    for y in [top - i * pitch for i in range(5)]:
+        page.append(f"43 {y} m {end} {y} l S")
+    for x in [43, *(column - 4 for column in columns[1:]), end]:
+        page.append(f"{x} {top - 4 * pitch} m {x} {top} l S")
+    for x, cells in zip(columns, _QUALITY_COLUMNS, strict=True):
+        page.extend(_text(x, 629 - pitch * i, cell, 6) for i, cell in enumerate(cells))
+    page.extend([_text(43, 551, _QUALITY_PROSE[4]), _text(325, 551, _QUALITY_PROSE[5])])
     return page
 
 
@@ -106,6 +152,20 @@ class PopplerTableTests(unittest.TestCase):
                     self.assertEqual([line for line in lines if line in _PROSE], list(_PROSE))
                     self.assertEqual(result.text.count("[Page 1]"), 1)
 
+    def test_six_column_grid_is_read_by_row(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = _pdf(Path(folder) / "quality.pdf", [_quality_page()])
+            raw, extractor = main_pdf.extract_pages(path)
+            self.assertEqual(extractor, "pdftotext")
+            raw_lines = [line.strip() for line in raw[0].splitlines() if line.strip()]
+            self.assertLess(raw_lines.index("Baseline-A"), raw_lines.index("SSIM"))
+            result = main_pdf.read_manuscript_pdf(path)
+        lines = [" ".join(line.split()) for line in result.pages[0].splitlines()]
+        self.assertEqual([line for line in lines if line in _QUALITY_ROWS], list(_QUALITY_ROWS))
+        self.assertEqual([line for line in lines if line in _QUALITY_PROSE], list(_QUALITY_PROSE))
+        ours = next(line for line in lines if line.startswith("Ours"))
+        self.assertEqual(ours, _QUALITY_ROWS[-1])
+
     def test_prose_only_stays_in_reading_order(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = _pdf(Path(folder) / "prose.pdf", [_page("prose")])
@@ -142,6 +202,22 @@ class PopplerTableTests(unittest.TestCase):
         self.assertIn(_EXPECTED_ROWS[2], " ".join(result.pages[1].split()))
 
 
+@unittest.skipIf(pymupdf is None, "PyMuPDF is needed to read word positions")
+class WordPositionTableTests(unittest.TestCase):
+    def test_pymupdf_fallback_keeps_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = _pdf(Path(folder) / "quality.pdf", [_quality_page()])
+            raw, extractor = main_pdf.extract_pages(path, extractor="pymupdf")
+            self.assertEqual(extractor, "pymupdf")
+            raw_lines = [line.strip() for line in raw[0].splitlines() if line.strip()]
+            self.assertLess(raw_lines.index("Baseline-A"), raw_lines.index("SSIM"))
+            result = main_pdf.read_manuscript_pdf(path, extractor="pymupdf")
+        self.assertEqual(result.extractor, "pymupdf")
+        lines = [" ".join(line.split()) for line in result.pages[0].splitlines()]
+        self.assertEqual([line for line in lines if line in _QUALITY_ROWS], list(_QUALITY_ROWS))
+        self.assertEqual([line for line in lines if line in _QUALITY_PROSE], list(_QUALITY_PROSE))
+
+
 class TableRepairFallbackTests(unittest.TestCase):
     plain = "Table A: Fictional measurements\nAgent\nHeat\nRate\nBirch\n11\n21\nCoral\n12\n22\n"
     layout = "Table A: Fictional measurements\nAgent  Heat  Rate\nBirch  11    21\nCoral  12    22\n"
@@ -151,10 +227,12 @@ class TableRepairFallbackTests(unittest.TestCase):
             with self.subTest(physical=physical):
                 with (
                     patch.object(main_pdf.shutil, "which", return_value="pdftotext"),
-                    patch.object(main_pdf, "_read_poppler_pages", return_value=[self.plain]),
                     patch.object(main_pdf, "_read_poppler_layout", side_effect=[physical]),
                 ):
-                    self.assertEqual(main_pdf._pdftotext_pages(Path("sample.pdf")), [self.plain])
+                    restored = main_pdf._restore_captioned_tables(
+                        Path("sample.pdf"), [self.plain], [[]], None
+                    )
+                    self.assertEqual(restored, [self.plain])
 
     def test_ambiguous_pages_keep_the_original(self) -> None:
         fixtures = [
@@ -172,27 +250,31 @@ class TableRepairFallbackTests(unittest.TestCase):
         pages = ["Plain prose.", oversized, self.plain, self.plain, self.plain]
         with (
             patch.object(main_pdf.shutil, "which", return_value="pdftotext"),
-            patch.object(main_pdf, "_read_poppler_pages", return_value=pages.copy()),
             patch.object(main_pdf, "_TABLE_LAYOUT_PAGE_LIMIT", 2),
             patch.object(main_pdf, "_read_poppler_layout", return_value=self.layout) as read,
         ):
-            output = main_pdf._pdftotext_pages(Path("sample.pdf"))
+            output = main_pdf._restore_captioned_tables(
+                Path("sample.pdf"), pages, [[] for _ in pages], None
+            )
         self.assertEqual([call.args[2] for call in read.call_args_list], [3, 4])
         self.assertEqual(output[:2], pages[:2])
         self.assertEqual(output[4], self.plain)
         self.assertIn("Coral  12  22", output[2])
         self.assertIn("Coral  12  22", output[3])
 
-    def test_layout_attempts_share_one_deadline(self) -> None:
+    def test_captioned_pages_are_not_cut_off_by_a_clock(self) -> None:
         with (
             patch.object(main_pdf.shutil, "which", return_value="pdftotext"),
-            patch.object(main_pdf, "_read_poppler_pages", return_value=[self.plain] * 3),
-            patch.object(main_pdf, "monotonic", side_effect=(100, 100, 100, 103, 103, 105)),
             patch.object(main_pdf, "_read_poppler_layout", return_value=self.layout) as read,
         ):
-            output = main_pdf._pdftotext_pages(Path("sample.pdf"))
-        self.assertEqual([call.args[2:] for call in read.call_args_list], [(1, 5), (2, 2)])
-        self.assertEqual(output[2], self.plain)
+            output = main_pdf._restore_captioned_tables(
+                Path("sample.pdf"), [self.plain] * 3, [[], [], []], None
+            )
+        self.assertEqual([call.args[2] for call in read.call_args_list], [1, 2, 3])
+        self.assertTrue(all("Coral  12  22" in page for page in output))
+        source = Path(main_pdf.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("monotonic", source)
+        self.assertNotIn("Timer", source)
 
     def test_layout_output_has_a_byte_limit_and_searches_one_page(self) -> None:
         process = MagicMock()
@@ -203,7 +285,7 @@ class TableRepairFallbackTests(unittest.TestCase):
             patch.object(main_pdf.subprocess, "Popen") as popen,
         ):
             popen.return_value.__enter__.return_value = process
-            self.assertIsNone(main_pdf._read_poppler_layout("pdftotext", Path("sample.pdf"), 6, 5))
+            self.assertIsNone(main_pdf._read_poppler_layout("pdftotext", Path("sample.pdf"), 6))
         self.assertEqual(popen.call_args.args[0][1:6], ["-layout", "-f", "6", "-l", "6"])
         self.assertEqual(popen.call_args.kwargs["stderr"], subprocess.DEVNULL)
         process.stdout.read.assert_called_once_with(17)
@@ -218,23 +300,7 @@ class TableRepairFallbackTests(unittest.TestCase):
                 process.poll.return_value = result
                 with patch.object(main_pdf.subprocess, "Popen") as popen:
                     popen.return_value.__enter__.return_value = process
-                    self.assertIsNone(main_pdf._read_poppler_layout("pdftotext", Path("sample.pdf"), 1, 5))
-
-    def test_layout_timeout_reaps_a_silent_process(self) -> None:
-        start_process = subprocess.Popen
-        child = None
-
-        def silent_process(_command, **options):
-            nonlocal child
-            child = start_process(
-                [sys.executable, "-I", "-B", "-c", "import time; time.sleep(5)"], **options
-            )
-            return child
-
-        with patch.object(main_pdf.subprocess, "Popen", side_effect=silent_process):
-            self.assertIsNone(main_pdf._read_poppler_layout("pdftotext", Path("sample.pdf"), 1, 0.05))
-        self.assertIsNotNone(child)
-        self.assertIsNotNone(child.poll())
+                    self.assertIsNone(main_pdf._read_poppler_layout("pdftotext", Path("sample.pdf"), 1))
 
     def test_cell_grouped_with_prose_cannot_use_a_later_matching_line(self) -> None:
         plain = self.plain.replace("Coral\n12\n22\n", "Coral\n12\n22 Discussion\n22\n")
@@ -264,6 +330,12 @@ class TableRepairFallbackTests(unittest.TestCase):
         ):
             self.assertEqual(main_pdf._pdftotext_pages(Path("sample.pdf")), ["Ordinary prose only.\n"])
         self.assertEqual(run.call_count, 1)
+        read.assert_not_called()
+        with patch.object(main_pdf, "_read_poppler_layout") as read:
+            restored = main_pdf._restore_captioned_tables(
+                Path("sample.pdf"), ["Ordinary prose only.\n"], [[]], None
+            )
+        self.assertEqual(restored, ["Ordinary prose only.\n"])
         read.assert_not_called()
 
     def test_separate_extractor_fallback_keeps_its_text(self) -> None:

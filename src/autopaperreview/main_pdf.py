@@ -1,7 +1,8 @@
 """Manuscript text from a PDF, optionally cut to the main paper.
 
 ``read_manuscript_pdf`` extracts every page in reading order, removes page
-furniture (running headers and dense margin line numbers), and joins the
+furniture (running headers and margin line numbers), puts a captioned numeric
+table back into rows when that does not add or drop tokens, and joins the
 pages with ``[Page N]`` markers. With ``main_only`` it also finds where the
 main paper ends and keeps only those pages: the body and the reference list,
 without the appendix or supplementary material that follows.
@@ -27,8 +28,6 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Timer
-from time import monotonic
 from typing import Any
 
 from .hashing import sha256_file
@@ -40,8 +39,11 @@ MIN_BODY_CHARS_BEFORE_HEADING = 200
 RUNNING_WINDOW = 6
 RUNNING_LINE_SHARE = 0.8
 RUNNING_LINE_MIN_PAGES = 4
-# Review copies print line numbers in the margin. They are removed only when dense.
+# A margin ruler is a run of at least this many consecutive 3–4 digit lines.
 LINE_NUMBER_MIN_PER_PAGE = 20
+# Words centered in this fraction of the page width are the margin band.
+_MARGIN_BAND = 0.08
+_MARGIN_COLUMN_X = 12.0
 HEADING_MAX_CHARS = 80
 
 _REFERENCES_LINE = re.compile(r"^(?:\d+\.?\s+|[A-Z]\.\s+)?(?i:r\s?eferences|b\s?ibliography)$")
@@ -56,10 +58,14 @@ _HEADING_PREFIX = re.compile(r"^(?:[A-Z]\.|\d+(?:\.\d+)*\.?)\s+")
 _TABLE_CAPTION = re.compile(r"(?i)^table\s+(?:\d+(?:\.\d+)*[a-z]?|[a-z]|[ivxlcdm]+)(?=[.:\s]|$)")
 _LAYOUT_CELL = re.compile(r"\S+(?: \S+)*")
 _NUMERIC_CELL = re.compile(r"[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:[eE][+-]?\d+)?%?")
-_TABLE_LAYOUT_BUDGET = 5.0
+# Captioned pages, source characters, and layout bytes. No wall clock: a slow
+# machine must not drop a table that a fast machine restores.
 _TABLE_LAYOUT_PAGE_LIMIT = 8
 _TABLE_SOURCE_CHAR_LIMIT = 128 * 1024
 _TABLE_LAYOUT_BYTE_LIMIT = 256 * 1024
+_WORD_ROW_Y = 1.5
+_WORD_CELL_GAP = 12.0
+_WORD_COLUMN_X = 8.0
 
 
 class ManuscriptPdfError(ValueError):
@@ -83,6 +89,7 @@ class ManuscriptPdf:
     appendix_heading: str | None = None
     cut_inside_page: bool = False
     removed_lines: dict[str, int] = field(default_factory=dict)
+    preserved_numeric_lines: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -110,6 +117,7 @@ class ManuscriptPdf:
             "cut_inside_page": self.cut_inside_page,
             "extractor": self.extractor,
             "removed_lines": dict(sorted(self.removed_lines.items())),
+            "preserved_numeric_lines": [dict(item) for item in self.preserved_numeric_lines],
             "text_chars": len(self.text),
         }
 
@@ -149,24 +157,23 @@ def _read_poppler_pages(executable: str, pdf: Path) -> list[str] | None:
     return _poppler_output_pages(completed.stdout) if completed.returncode == 0 else None
 
 
-def _read_poppler_layout(executable: str, pdf: Path, page: int, timeout: float) -> str | None:
-    """Read a capped amount of layout text from one physical page."""
+def _read_poppler_layout(executable: str, pdf: Path, page: int) -> str | None:
+    """Read one physical page in layout mode, or ``None`` past the byte cap.
+
+    The cap is the output size, not a clock. A page that fits is restored the
+    same way on a slow machine and on a fast one.
+    """
     number = str(page)
     command = [executable, "-layout", "-f", number, "-l", number, "-enc", "UTF-8", str(pdf), "-"]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
-        # The timer also covers a blocked pipe read, including on Windows.
-        timer = Timer(timeout, process.kill)
-        timer.start()
-        try:
-            assert process.stdout is not None
-            output = process.stdout.read(_TABLE_LAYOUT_BYTE_LIMIT + 1)
-            if len(output) > _TABLE_LAYOUT_BYTE_LIMIT or process.wait() != 0:
-                return None
-        finally:
-            timer.cancel()
-            if process.poll() is None:
-                process.kill()
-            timer.join()
+        assert process.stdout is not None
+        output = process.stdout.read(_TABLE_LAYOUT_BYTE_LIMIT + 1)
+        if len(output) > _TABLE_LAYOUT_BYTE_LIMIT:
+            process.kill()
+            process.wait()
+            return None
+        if process.wait() != 0:
+            return None
     pages = _poppler_output_pages(output)
     return pages[0] if len(pages) == 1 else None
 
@@ -213,6 +220,11 @@ def _repair_table(page: str, layout: str) -> str:
     if candidate is None or Counter(page.split()) != Counter(layout.split()):
         return page
     caption, rows = candidate
+    return _replace_table_lines(page, caption, rows)
+
+
+def _replace_table_lines(page: str, caption: str, rows: list[list[str]]) -> str:
+    """Move whole-line cells into ``rows`` when every cell is accounted for."""
     lines = page.splitlines(keepends=True)
     captions = [i for i, line in enumerate(lines) if _TABLE_CAPTION.match(line.strip())]
     if len(captions) != 1 or lines[captions[0]].strip() != caption:
@@ -247,32 +259,306 @@ def _pdftotext_pages(pdf: Path) -> list[str] | None:
     executable = shutil.which("pdftotext")
     if not executable:
         return None
-    pages = _read_poppler_pages(executable, pdf)
+    # Reading order. Layout is applied later, after margin line numbers are
+    # removed, and only for captioned pages whose tokens still match.
+    return _read_poppler_pages(executable, pdf)
+
+
+def _page_has_table_caption(page: str) -> bool:
+    return any(_TABLE_CAPTION.match(line.strip()) for line in page.splitlines())
+
+
+def _drop_layout_line_number_tokens(layout: str, tokens: list[str]) -> str:
+    """Remove margin line-number tokens so layout can match a stripped page."""
+    if not tokens:
+        return layout
+    counts = Counter(tokens)
+    kept: list[str] = []
+    for line in layout.splitlines(keepends=True):
+        newline = "\n" if line.endswith("\n") else ""
+        body = line[: -len(newline)] if newline else line
+        stripped = body.strip()
+        if _LINE_NUMBER.fullmatch(stripped) and counts[stripped] > 0:
+            counts[stripped] -= 1
+            continue
+        match = re.match(r"^([ \t]*)(\d{3,4})(?=[ \t]|$)", body)
+        if match and counts[match.group(2)] > 0:
+            counts[match.group(2)] -= 1
+            body = body[match.end() :].lstrip(" \t")
+        kept.append(body + newline)
+    return "".join(kept)
+
+
+def _pymupdf_page_geometry(pdf: Path) -> tuple[list[float], list[list[tuple]]] | None:
+    """Page widths and word boxes, or ``None`` when PyMuPDF cannot read ``pdf``."""
+    try:
+        import pymupdf
+    except ImportError:
+        return None
+    # Geometry is a hint. Any failure leaves the text-only ruler rule in place.
+    try:
+        document = pymupdf.open(str(pdf))
+    except Exception:
+        return None
+    try:
+        widths = [float(page.rect.width) for page in document]
+        words = [list(page.get_text("words") or []) for page in document]
+    except Exception:
+        return None
+    finally:
+        document.close()
+    return widths, words
+
+
+def _margin_rulers(words: list[tuple], width: float) -> Counter[str]:
+    """3–4 digit words that form a consecutive vertical run in the margin band."""
+    band = width * _MARGIN_BAND
+    margin: list[tuple[float, float, str]] = []
+    for word in words:
+        text = str(word[4])
+        if not _LINE_NUMBER.fullmatch(text):
+            continue
+        center = (float(word[0]) + float(word[2])) / 2
+        if center < band or center > width - band:
+            margin.append((float(word[1]), center, text))
+    if not margin:
+        return Counter()
+    margin.sort(key=lambda item: item[1])
+    columns: list[list[tuple[float, float, str]]] = []
+    for item in margin:
+        if columns and abs(item[1] - columns[-1][-1][1]) <= _MARGIN_COLUMN_X:
+            columns[-1].append(item)
+        else:
+            columns.append([item])
+    kept: Counter[str] = Counter()
+    for column in columns:
+        column.sort(key=lambda item: item[0])
+        run = [column[0][2]]
+        runs = [run]
+        for previous, current in zip(column, column[1:]):
+            if int(current[2]) == int(previous[2]) + 1:
+                run.append(current[2])
+            else:
+                run = [current[2]]
+                runs.append(run)
+        for group in runs:
+            if len(group) >= LINE_NUMBER_MIN_PER_PAGE:
+                kept.update(group)
+    return kept
+
+
+def _consecutive_line_number_indexes(lines: list[str]) -> set[int]:
+    """Indexes of standalone numbers in a long strictly consecutive run.
+
+    A later number extends the newest run it continues, so two margin columns
+    that interleave in reading order stay separate. A table cell that is not
+    the next integer starts its own short run and is kept.
+    """
+    candidates = [
+        (index, int(line)) for index, line in enumerate(lines) if _LINE_NUMBER.fullmatch(line)
+    ]
+    runs: list[list[int]] = []
+    last_values: list[int] = []
+    for index, value in candidates:
+        placed = False
+        for run_index in range(len(runs) - 1, -1, -1):
+            if value == last_values[run_index] + 1:
+                runs[run_index].append(index)
+                last_values[run_index] = value
+                placed = True
+                break
+        if not placed:
+            runs.append([index])
+            last_values.append(value)
+    chosen: set[int] = set()
+    for run in runs:
+        if len(run) >= LINE_NUMBER_MIN_PER_PAGE:
+            chosen.update(run)
+    return chosen
+
+
+def _document_would_drop_every_number(page_lines: list[list[str]]) -> bool:
+    """The previous rule: half the pages look dense, so every page loses every number."""
+    if not page_lines:
+        return False
+    dense = sum(
+        1
+        for lines in page_lines
+        if sum(1 for line in lines if _LINE_NUMBER.fullmatch(line)) >= LINE_NUMBER_MIN_PER_PAGE
+    )
+    return dense * 2 >= len(page_lines)
+
+
+def _drop_line_numbers(
+    page_lines: list[list[str]],
+    margin_numbers: list[Counter[str]] | None,
+) -> tuple[list[list[str]], int, list[dict[str, Any]], list[list[str]]]:
+    """Drop margin rulers. Return lines, a count, kept values, and removed tokens.
+
+    Kept values are the standalone 3–4 digit lines the old document-wide rule
+    would have deleted. They are recorded for ``source_pdf.json``.
+    """
+    would_drop = _document_would_drop_every_number(page_lines)
+    removed = 0
+    preserved: list[dict[str, Any]] = []
+    removed_tokens: list[list[str]] = []
+    updated: list[list[str]] = []
+    for page_index, lines in enumerate(page_lines):
+        margin = None
+        if margin_numbers is not None and page_index < len(margin_numbers):
+            margin = margin_numbers[page_index]
+        use_margin = margin is not None and sum(margin.values()) >= LINE_NUMBER_MIN_PER_PAGE
+        if use_margin:
+            assert margin is not None
+            counts = margin.copy()
+            drop = set()
+            for index, line in enumerate(lines):
+                if _LINE_NUMBER.fullmatch(line) and counts[line] > 0:
+                    counts[line] -= 1
+                    drop.add(index)
+        else:
+            drop = _consecutive_line_number_indexes(lines)
+        tokens = [lines[index] for index in range(len(lines)) if index in drop]
+        removed += len(tokens)
+        removed_tokens.append(tokens)
+        if would_drop:
+            for index, line in enumerate(lines):
+                if _LINE_NUMBER.fullmatch(line) and index not in drop:
+                    preserved.append({"page": page_index + 1, "value": line})
+        updated.append([line for index, line in enumerate(lines) if index not in drop])
+    return updated, removed, preserved, removed_tokens
+
+
+def _cluster_word_lines(words: list[tuple]) -> list[list[tuple]]:
+    ordered = sorted(words, key=lambda word: (-float(word[1]), float(word[0])))
+    lines: list[list[tuple]] = []
+    for word in ordered:
+        if lines and abs(float(word[1]) - float(lines[-1][0][1])) <= _WORD_ROW_Y:
+            lines[-1].append(word)
+        else:
+            lines.append([word])
+    for line in lines:
+        line.sort(key=lambda word: float(word[0]))
+    return lines
+
+
+def _cells_from_line(line: list[tuple]) -> list[tuple[float, str]]:
+    cells: list[tuple[float, list[tuple]]] = []
+    for word in line:
+        gap = float(word[0]) - float(cells[-1][1][-1][2]) if cells else 0.0
+        if cells and gap <= _WORD_CELL_GAP:
+            cells[-1][1].append(word)
+        else:
+            cells.append((float(word[0]), [word]))
+    return [
+        (origin, " ".join(str(word[4]) for word in group))
+        for origin, group in cells
+    ]
+
+
+def _table_rows_from_words(words: list[tuple], caption: str) -> list[list[str]] | None:
+    """One rectangular numeric grid under ``caption``, using word positions."""
+    lines = [_cells_from_line(line) for line in _cluster_word_lines(words)]
+    joined = [" ".join(cell for _origin, cell in line) for line in lines]
+    matches = [index for index, text in enumerate(joined) if text == caption]
+    if len(matches) != 1:
+        return None
+    following = lines[matches[0] + 1 :]
+    if not following:
+        return None
+    header = following[0]
+    if len(header) < 3 or any(_NUMERIC_CELL.fullmatch(cell) for _origin, cell in header):
+        return None
+    rows = [[cell for _origin, cell in header]]
+    header_x = [origin for origin, _cell in header]
+    past_rows = False
+    for cells in following[1:]:
+        origins = [origin for origin, _cell in cells]
+        values = [cell for _origin, cell in cells]
+        aligned = len(cells) == len(header) and all(
+            abs(origin - expected) <= _WORD_COLUMN_X for origin, expected in zip(origins, header_x)
+        )
+        numbers = [_NUMERIC_CELL.fullmatch(cell) is not None for cell in values]
+        if not past_rows and aligned and not numbers[0] and all(numbers[1:]):
+            rows.append(values)
+            continue
+        row_label = (
+            len(cells) == 1
+            and abs(cells[0][0] - header_x[0]) <= _WORD_COLUMN_X
+            and cells[0][0] < header_x[1]
+        )
+        if aligned or row_label or any(_NUMERIC_CELL.fullmatch(token) for token in " ".join(values).split()):
+            return None
+        past_rows = True
+    return rows if len(rows) >= 3 else None
+
+
+def _without_line_number_words(words: list[tuple], tokens: list[str]) -> list[tuple]:
+    if not tokens:
+        return list(words)
+    counts = Counter(tokens)
+    kept: list[tuple] = []
+    for word in words:
+        text = str(word[4])
+        if _LINE_NUMBER.fullmatch(text) and counts[text] > 0:
+            counts[text] -= 1
+            continue
+        kept.append(word)
+    return kept
+
+
+def _repair_with_words(page: str, words: list[tuple], ignore: list[str]) -> str:
+    """Row-restore ``page`` from word positions when the tokens are the same."""
+    captions = [line.strip() for line in page.splitlines() if _TABLE_CAPTION.match(line.strip())]
+    if len(captions) != 1:
+        return page
+    kept = _without_line_number_words(words, ignore)
+    if Counter(str(word[4]) for word in kept) != Counter(page.split()):
+        return page
+    rows = _table_rows_from_words(kept, captions[0])
+    if rows is None:
+        return page
+    return _replace_table_lines(page, captions[0], rows)
+
+
+def _restore_captioned_tables(
+    pdf: Path,
+    pages: list[str],
+    removed_tokens: list[list[str]],
+    geometry: tuple[list[float], list[list[tuple]]] | None,
+) -> list[str]:
+    """Put captioned numeric tables back into rows. Prose tokens stay put.
+
+    At most ``_TABLE_LAYOUT_PAGE_LIMIT`` captioned pages are considered. Each
+    attempt is decided by token identity and output size, not by elapsed time.
+    Line numbers have already been removed from ``pages``; the same tokens are
+    ignored in the layout so a review copy can still match.
+    """
     if not pages:
         return pages
-
-    # Reading order remains authoritative. Layout is optional and limited to
-    # a few captioned pages within one shared time budget.
-    deadline = monotonic() + _TABLE_LAYOUT_BUDGET
+    executable = shutil.which("pdftotext")
+    word_pages = geometry[1] if geometry is not None and len(geometry[1]) == len(pages) else None
+    restored = list(pages)
     attempts = 0
     for number, page in enumerate(pages, start=1):
-        if attempts >= _TABLE_LAYOUT_PAGE_LIMIT or monotonic() >= deadline:
+        if attempts >= _TABLE_LAYOUT_PAGE_LIMIT:
             break
-        if len(page) > _TABLE_SOURCE_CHAR_LIMIT or not any(
-            _TABLE_CAPTION.match(line.strip()) for line in page.splitlines()
-        ):
+        if len(page) > _TABLE_SOURCE_CHAR_LIMIT or not _page_has_table_caption(page):
             continue
-        timeout = deadline - monotonic()
-        if timeout <= 0:
-            break
         attempts += 1
-        try:
-            physical = _read_poppler_layout(executable, pdf, number, timeout)
-        except OSError:
-            continue
-        if physical is not None:
-            pages[number - 1] = _repair_table(page, physical)
-    return pages
+        ignore = removed_tokens[number - 1] if number - 1 < len(removed_tokens) else []
+        updated = page
+        if executable:
+            try:
+                physical = _read_poppler_layout(executable, pdf, number)
+            except OSError:
+                physical = None
+            if physical is not None:
+                updated = _repair_table(page, _drop_layout_line_number_tokens(physical, ignore))
+        if updated == page and word_pages is not None:
+            updated = _repair_with_words(page, word_pages[number - 1], ignore)
+        restored[number - 1] = updated
+    return restored
 
 
 def _pymupdf_pages(pdf: Path) -> list[str] | None:
@@ -353,27 +639,10 @@ def _windows(lines: list[str]) -> set[int]:
     return set(filled[:RUNNING_WINDOW]) | set(filled[-RUNNING_WINDOW:])
 
 
-def strip_page_furniture(pages: list[str]) -> tuple[list[str], dict[str, int]]:
-    """Remove running headers and footers, page numbers, and dense margin line numbers.
-
-    Line numbers are lines of three or four digits, removed only when at least
-    half of the pages carry ``LINE_NUMBER_MIN_PER_PAGE`` of them. A running line
-    is an identical line in the top or bottom ``RUNNING_WINDOW`` lines of at
-    least ``RUNNING_LINE_SHARE`` of the pages; it is removed from those windows
-    only. A page number is a first or last line equal to the page's own number.
-    """
-    removed = {"running_header": 0, "line_number": 0, "page_number": 0}
+def _strip_running_furniture(pages: list[str]) -> tuple[list[str], dict[str, int]]:
+    """Remove running headers, footers, and a page's own number from the edge."""
+    removed = {"running_header": 0, "page_number": 0}
     page_lines = [_lines(page) for page in pages]
-    dense = sum(
-        1
-        for lines in page_lines
-        if sum(1 for line in lines if _LINE_NUMBER.fullmatch(line)) >= LINE_NUMBER_MIN_PER_PAGE
-    )
-    if dense and dense * 2 >= len(pages):
-        for index, lines in enumerate(page_lines):
-            kept = [line for line in lines if not _LINE_NUMBER.fullmatch(line)]
-            removed["line_number"] += len(lines) - len(kept)
-            page_lines[index] = kept
     running: set[str] = set()
     if len(pages) >= RUNNING_LINE_MIN_PAGES:
         seen = Counter(
@@ -392,6 +661,31 @@ def strip_page_furniture(pages: list[str]) -> tuple[list[str], dict[str, int]]:
         kept = [line for index, line in enumerate(lines) if index not in header and index not in page_number]
         cleaned.append(re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip())
     return cleaned, {key: value for key, value in removed.items() if value}
+
+
+def strip_page_furniture(
+    pages: list[str],
+    *,
+    margin_numbers: list[Counter[str]] | None = None,
+) -> tuple[list[str], dict[str, int]]:
+    """Remove running headers and footers, page numbers, and margin line numbers.
+
+    A line number is a standalone run of three or four digits that increases by
+    one, at least ``LINE_NUMBER_MIN_PER_PAGE`` long, on that page. With
+    ``margin_numbers`` from word positions, only values that sit in the margin
+    band are removed. A short run, including a table cell, stays. The decision
+    is per page, so a supplement without a ruler keeps its numbers. A running
+    line is an identical line in the top or bottom ``RUNNING_WINDOW`` lines of
+    at least ``RUNNING_LINE_SHARE`` of the pages; it is removed from those
+    windows only. A page number is a first or last line equal to the page's own
+    number.
+    """
+    page_lines = [_lines(page) for page in pages]
+    page_lines, line_count, _preserved, _tokens = _drop_line_numbers(page_lines, margin_numbers)
+    cleaned, removed = _strip_running_furniture(["\n".join(lines) for lines in page_lines])
+    if line_count:
+        removed = {"line_number": line_count, **removed}
+    return cleaned, removed
 
 
 def outline(pdf: Path) -> list[tuple[int, str, int]]:
@@ -511,7 +805,21 @@ def read_manuscript_pdf(
     if main_pages and not main_only:
         raise ManuscriptPdfError("a main page range applies only to a main-only review")
     raw_pages, extractor_name = extract_pages(pdf, extractor=extractor)
-    pages, removed = strip_page_furniture(raw_pages)
+    geometry = _pymupdf_page_geometry(pdf)
+    margin = None
+    if geometry is not None and len(geometry[1]) == len(raw_pages):
+        margin = [
+            _margin_rulers(words, width) for width, words in zip(geometry[0], geometry[1], strict=True)
+        ]
+    # Line numbers come off before table repair, and the text rule does not
+    # need a successful repair to keep a table cell.
+    page_lines = [_lines(page) for page in raw_pages]
+    page_lines, line_count, preserved, removed_tokens = _drop_line_numbers(page_lines, margin)
+    stripped = ["\n".join(lines) for lines in page_lines]
+    stripped = _restore_captioned_tables(pdf, stripped, removed_tokens, geometry)
+    pages, removed = _strip_running_furniture(stripped)
+    if line_count:
+        removed = {"line_number": line_count, **removed}
     result = ManuscriptPdf(
         source=pdf,
         source_sha256=sha256_file(pdf),
@@ -522,6 +830,7 @@ def read_manuscript_pdf(
         detection="all_pages",
         extractor=extractor_name,
         removed_lines=removed,
+        preserved_numeric_lines=preserved,
     )
     if not main_only:
         return result
