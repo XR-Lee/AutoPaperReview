@@ -123,7 +123,10 @@ def request(stage, body, cache, offline, *, leak_judge=None):
         # output and replay it. A newer receipt that fails the reply check is
         # present, so it is not reported as missing.
         if fd9799e_receipt(r):
-            validate(r["output"], body)
+            try:
+                validate(r["output"], body)
+            except (KeyError, TypeError) as exc:
+                raise ValueError(f"cached {stage} receipt {key} is not reusable") from exc
             return promote(r)
         if offline and not missing:
             raise ValueError(f"cached {stage} receipt {key} is not reusable")
