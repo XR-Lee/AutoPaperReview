@@ -84,7 +84,7 @@ class CliTests(unittest.TestCase):
 
             self.assertEqual(result, 0)
             payload = json.loads(stdout.getvalue())
-            self.assertEqual(len(payload["templates"]), 11)
+            self.assertEqual(len(payload["templates"]), 12)
             self.assertIn("proposal_audit_v1.md", payload["templates"])
             self.assertIn("closed_book_v1.md", payload["templates"])
             self.assertIn("sar_grounded_review_v1.md", payload["templates"])
@@ -92,6 +92,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("contribution_audit_v1.md", payload["templates"])
             self.assertIn("first_read_v1.md", payload["templates"])
             self.assertIn("sar_bands_v1.md", payload["templates"])
+            self.assertIn("proposal_originality_bands_v1.md", payload["templates"])
             self.assertTrue((output_dir / "visual_qa_v1.md").is_file())
             self.assertTrue((output_dir / "figure_grounded_v1.md").is_file())
             self.assertTrue((output_dir / "first_read_v1.md").is_file())

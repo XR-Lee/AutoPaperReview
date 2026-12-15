@@ -2885,8 +2885,46 @@ def rubric_prompt_text() -> str:
     return files("autopaperreview").joinpath("prompts", "sar_bands_v1.md").read_text(encoding="utf-8")
 
 
+_PROPOSAL_INPUT_MODE_LINE = "- Input mode: `proposal`"
+_ORIGINALITY_HEADING = "\n## originality\n"
+_NEXT_DIMENSION_HEADING = "\n## importance_of_research_question\n"
+
+
+def packet_uses_proposal_originality(packet: str) -> bool:
+    """True when a prompt packet is the proposal input mode, on its own line."""
+    return any(line.strip() == _PROPOSAL_INPUT_MODE_LINE for line in packet.splitlines())
+
+
+def proposal_originality_bands_text() -> str:
+    """Originality clauses for a proposal. Manuscript packets do not read this file."""
+    from importlib.resources import files
+
+    return (
+        files("autopaperreview")
+        .joinpath("prompts", "proposal_originality_bands_v1.md")
+        .read_text(encoding="utf-8")
+    )
+
+
+def rubric_text_for_packet(packet: str) -> str:
+    """Manuscript packets keep ``sar_bands_v1.md``. A proposal replaces originality only."""
+    paper = rubric_prompt_text()
+    if not packet_uses_proposal_originality(packet):
+        return paper
+    start = paper.find(_ORIGINALITY_HEADING)
+    end = paper.find(_NEXT_DIMENSION_HEADING)
+    if start < 0 or end <= start:
+        raise ValueError("sar_bands_v1 originality section is missing")
+    bands = proposal_originality_bands_text().strip("\n")
+    return paper[: start + 1] + bands + "\n\n" + paper[end + 1 :]
+
+
 def judgment_prompt_fingerprint(
-    *, grounded_weaknesses: bool = False, contribution_actions: bool = False, contribution_feedback: bool = False
+    *,
+    grounded_weaknesses: bool = False,
+    contribution_actions: bool = False,
+    contribution_feedback: bool = False,
+    proposal_originality: bool = False,
 ) -> str:
     """Hash of the text the adapter adds beyond the route packet. A prompt edit busts the cache."""
     from .hashing import digest_excerpt
@@ -2917,18 +2955,22 @@ def judgment_prompt_fingerprint(
     )
     if contribution_feedback:
         blob += "\ncontribution-grounding-v3\n" + _system_prompt("contributions")
+    if proposal_originality:
+        # Manuscript fingerprints omit this file, so their stage cache keys stay put.
+        blob += "\n" + proposal_originality_bands_text()
     return digest_excerpt(blob)
 
 
 def _dimensions_user(packet: str) -> str:
+    subject = "proposal" if packet_uses_proposal_originality(packet) else "manuscript"
     return (
         packet
         + "\n\n## Rubric sar_bands_v1\n"
         + "Choose one clause per dimension from the list below. "
         + "The clause id in the schema is not a default. "
-        + "Read every clause and pick the condition the manuscript meets. "
+        + f"Read every clause and pick the condition the {subject} meets. "
         + "Do not pick a lower clause unless that condition is met.\n\n"
-        + rubric_prompt_text()
+        + rubric_text_for_packet(packet)
     )
 
 

@@ -24,11 +24,13 @@ def write_project(
     model: str,
     base_url: str,
     use_model: bool,
+    command: list[str] | None = None,
 ) -> Path:
     """Write ``review.toml`` plus the proposal and the prior-work pool.
 
-    ``use_model`` selects the OpenAI-compatible adapter. Tests leave it false
-    and stop after the pool and the prompt packet.
+    ``use_model`` selects the OpenAI-compatible HTTP adapter. ``command`` selects
+    the local CLI adapter instead and does not read ``APR_MODEL_API_KEY``.
+    Tests leave both unset and stop after the pool and the prompt packet.
     """
     project.mkdir(parents=True, exist_ok=True)
     (project / "manuscript.txt").write_text(proposal_text.rstrip() + "\n", encoding="utf-8")
@@ -36,9 +38,19 @@ def write_project(
         json.dumps({"papers": pool}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+    if use_model and command:
+        raise ValueError("pass either an HTTP adapter or a local command")
     blocked = ", ".join(_toml_string(item) for item in blocked_ids)
     model_stage = ""
-    if use_model:
+    if use_model or command:
+        if command:
+            rendered = ", ".join(_toml_string(part) for part in command)
+            backend = f"command = [{rendered}]\n"
+        else:
+            backend = (
+                f"base_url = {_toml_string(base_url)}\n"
+                'api_key_env = "APR_MODEL_API_KEY"\n'
+            )
         model_stage = f"""
 [[stages]]
 id = "review"
@@ -46,9 +58,7 @@ type = "execute_review"
 depends_on = ["prompt_packets"]
 [stages.params]
 adapter = "autopaperreview.model_exec:OpenAICompatibleAdapter"
-base_url = {_toml_string(base_url)}
-model = {_toml_string(model)}
-api_key_env = "APR_MODEL_API_KEY"
+{backend}model = {_toml_string(model)}
 allow_remote = true
 requires_network = true
 network_scope = "fulltext"
@@ -62,7 +72,7 @@ id = {_toml_string(project_id)}
 title = "Proposal novelty check"
 source = "manuscript.txt"
 run_root = ".runs"
-network_policy = "{"allow" if use_model else "deny"}"
+network_policy = "{"allow" if use_model or command else "deny"}"
 
 [[routes]]
 id = "M7"
