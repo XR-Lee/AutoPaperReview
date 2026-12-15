@@ -40,7 +40,7 @@ from .iclr_anonymize import anonymize_iclr_submission, own_arxiv_ids
 from .eval_outcomes import record_blocks_accuracy, summarize_labels
 from .input_view import text_record
 from .pipeline import PipelineError, awaiting_requests, run_pipeline
-from .rating import snap_down
+from .rating import binding_term, snap_down
 from .rating_scales import (
     RatingScale,
     classic_scale,
@@ -2128,6 +2128,11 @@ def run_cache(
                 "gate": metadata.get("gate"),
                 "raw": metadata.get("raw"),
                 "capped": metadata.get("capped"),
+                **(
+                    {"binding": binding_term(metadata)}
+                    if binding_term(metadata) is not None
+                    else {}
+                ),
                 "holistic": metadata.get("holistic"),
                 "samples": list(metadata.get("samples") or []),
                 "mean_samples": list(metadata.get("mean_samples") or []),

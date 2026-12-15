@@ -24,11 +24,10 @@ from autopaperreview.models import (
     SourceRecord,
 )
 from autopaperreview.reporting import render_markdown
-from autopaperreview.rating import apply_rating, calibrate_packages, rate_venue, snap_down
-from autopaperreview.rating import TieNote
+from autopaperreview.rating import TieNote, apply_rating, binding_term, calibrate_packages, rate_venue, snap_down
 from autopaperreview.related_work import preview_venue_bin
 from autopaperreview.related_work import snap_down as preview_snap
-from autopaperreview.rubrics import CLAUSES, COEFFICIENT_SET
+from autopaperreview.rubrics import CLAUSES, COEFFICIENT_SET, FUSION_COEFFICIENT_SET
 from tests.support import localized, make_artifact, make_issue
 
 
@@ -320,6 +319,11 @@ class RatingFormulaTests(unittest.TestCase):
         self.assertIn("已声明评分", markdown)
         self.assertIn("FMT-pages", markdown)
         self.assertEqual(package.overall_score.value, 1)
+        self.assertIn("- Raw score:", markdown)
+        self.assertIn("- Binding: cap", markdown)
+        self.assertIn("- 原始分：", markdown)
+        self.assertIn("- 决定项：cap", markdown)
+        self.assertEqual(binding_term(package.overall_score.metadata), "cap")
 
     def test_apply_rating_records_provenance(self) -> None:
         package = apply_rating(_package("prov", _all(8), issues=[_fatal("I-leak", FatalClass.leakage)]))
@@ -430,6 +434,142 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(batch.pairs[0].left_value, 8)
         self.assertEqual(batch.pairs[0].right_value, 3)
         self.assertIsNone(batch.pairs[0].same_bin_justified)
+        self.assertEqual(batch.coefficient_set, COEFFICIENT_SET)
+        self.assertEqual(batch.metadata["rule"], COEFFICIENT_SET)
+
+
+def _forecast_ranked(project_id: str, rank: float, *, leakage: bool = False) -> ReviewPackage:
+    """A stored forecast rank. The decision stays 3 so the venue bin stays 5."""
+    panel = {
+        "sample": 0,
+        "reviews": [
+            {
+                "role": "specialist",
+                "rating": 5,
+                "confidence": 4,
+                "expected": rank,
+                "peak": 0.5,
+                "probabilities": [0.0, 0.1, 0.5, 0.3, 0.1, 0.0],
+            },
+            {
+                "role": "other",
+                "rating": 6,
+                "confidence": 3,
+                "expected": rank,
+                "peak": 0.5,
+                "probabilities": [0.0, 0.0, 0.2, 0.5, 0.3, 0.0],
+            },
+            {
+                "role": "senior",
+                "rating": 3,
+                "confidence": 3,
+                "expected": rank,
+                "peak": 0.6,
+                "probabilities": [0.1, 0.6, 0.3, 0.0, 0.0, 0.0],
+            },
+        ],
+        "forecast_mean": rank,
+        "decision": 3.0,
+    }
+    issues = [_fatal("I-leak", FatalClass.leakage)] if leakage else []
+    package = _package(project_id, _all(8), issues=issues).model_copy(
+        update={
+            "dimension_scores": [],
+            "metadata": {
+                "holistic_rating": {
+                    "rating": 3.0,
+                    "samples": [3.0],
+                    "forecast_mean": rank,
+                    "forecast_samples": [rank],
+                    "forecast_panels": [panel],
+                    "main_text": {"source_chars": 1000, "shown_chars": 1000, "cut": "none"},
+                    "verified": True,
+                    "mode": "forecast",
+                }
+            },
+        }
+    )
+    scored = rate_venue(package, coefficient_set=FUSION_COEFFICIENT_SET)
+    return package.model_copy(update={"overall_score": scored})
+
+
+class BindingAndFusionCalibrationTests(unittest.TestCase):
+    def test_binding_names_the_ceiling_without_changing_the_bin(self) -> None:
+        uniform = rate_venue(_package("uniform", _all(8)))
+        self.assertEqual(uniform.value, 8)
+        self.assertEqual(binding_term(uniform.metadata), "weighted")
+        gated = rate_venue(_package("gated", {**_all(8), "claims": 3, "soundness": 4}))
+        self.assertEqual(binding_term(gated.metadata), "gate")
+        self.assertEqual(gated.value, rate_venue(_package("gated-again", {**_all(8), "claims": 3, "soundness": 4})).value)
+        leaked = rate_venue(_package("leaked", _all(8), issues=[_fatal("I-leak", FatalClass.leakage)]))
+        self.assertEqual(leaked.value, 3)
+        self.assertEqual(binding_term(leaked.metadata), "cap")
+        tied = {
+            "bands_after_ceiling": {"claims_supported": 8},
+            "weighted": 3.0,
+            "gate": 2.0,
+            "capped": 3.0,
+            "caps": [{"id": "I-cap", "cap": 3}],
+        }
+        self.assertEqual(binding_term(tied), "cap")
+        self.assertIsNone(binding_term({"weighted": 0.0, "gate": 0.0, "capped": 0.0, "bands_after_ceiling": {}}))
+        self.assertIsNone(binding_term(None))
+
+    def test_fusion_report_hides_placeholder_dimension_lines(self) -> None:
+        package = _forecast_ranked("forecast", 5.0667)
+        self.assertAlmostEqual(package.overall_score.value, 5.0667)
+        self.assertEqual(package.overall_score.metadata["bands_after_ceiling"], {})
+        english = render_markdown(package)
+        chinese = render_markdown(package, language="zh-Hans")
+        self.assertIn("Rank score 5.07", english)
+        self.assertNotIn("- Weighted mean:", english)
+        self.assertNotIn("- Gate min", english)
+        self.assertNotIn("- Raw score:", english)
+        self.assertNotIn("- Binding:", english)
+        self.assertIn("排序分 5.07", chinese)
+        self.assertNotIn("加权平均", chinese)
+        self.assertNotIn("门控", chinese)
+        self.assertIsNone(binding_term(package.overall_score.metadata))
+
+    def test_fusion_calibration_orders_stored_ranks_and_does_not_rerate(self) -> None:
+        high = _forecast_ranked("high", 7.1)
+        low = _forecast_ranked("low", 6.2)
+        high_score = high.overall_score
+        low_score = low.overall_score
+        assert high_score is not None and low_score is not None
+        batch = calibrate_packages([low, high])
+        self.assertEqual(batch.order, ["high", "low"])
+        self.assertEqual(batch.coefficient_set, FUSION_COEFFICIENT_SET)
+        self.assertEqual(batch.metadata["rule"], FUSION_COEFFICIENT_SET)
+        self.assertEqual(batch.pairs[0].left_value, 5)
+        self.assertEqual(batch.pairs[0].right_value, 5)
+        self.assertEqual(batch.pairs[0].axis, "stored_rank")
+        self.assertEqual(batch.pairs[0].decision_gap, "same_cap")
+        self.assertIs(high.overall_score, high_score)
+        self.assertIs(low.overall_score, low_score)
+        self.assertAlmostEqual(batch.metadata["rank_scores"]["high"], high_score.metadata["rank_score"])
+        tied_left = _forecast_ranked("tie-left", 6.2)
+        tied_right = _forecast_ranked("tie-right", 6.2)
+        with self.assertRaisesRegex(ValueError, "same stored rank"):
+            calibrate_packages([tied_left, tied_right])
+        capped = _forecast_ranked("capped", 7.1, leakage=True)
+        plain = _forecast_ranked("plain", 6.2)
+        mixed_caps = calibrate_packages([plain, capped])
+        self.assertEqual(mixed_caps.order, ["capped", "plain"])
+        self.assertEqual(mixed_caps.pairs[0].decision_gap, "same_cap")
+        self.assertEqual(capped.overall_score.value, capped.overall_score.metadata["rank_score"])
+        banded = _package("banded", _all(8)).model_copy(
+            update={"metadata": {"holistic_rating": high.metadata["holistic_rating"]}}
+        )
+        stored = rate_venue(banded, coefficient_set=FUSION_COEFFICIENT_SET)
+        stripped = banded.model_copy(update={"dimension_scores": [], "overall_score": stored})
+        peer = _forecast_ranked("peer", 6.2)
+        kept = calibrate_packages([stripped, peer])
+        self.assertIs(stripped.overall_score, stored)
+        self.assertEqual(kept.order[0], "banded")
+        self.assertEqual(kept.coefficient_set, FUSION_COEFFICIENT_SET)
+        with self.assertRaisesRegex(ValueError, "one coefficient set"):
+            calibrate_packages([_package("iclr", _all(6)), low])
 
 
 if __name__ == "__main__":

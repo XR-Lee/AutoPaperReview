@@ -253,6 +253,21 @@ def run_status(config_path: str | Path, *, detail: bool = False) -> dict[str, An
                 entry["drop_path"] = slot_paths[record.id]
         if record.metadata.get("blocked_by"):
             entry["blocked_by"] = record.metadata["blocked_by"]
+        drops = record.metadata.get("drop_counts")
+        if isinstance(drops, dict) and drops:
+            entry["drop_counts"] = drops
+        translation = record.metadata.get("zh_hans")
+        if isinstance(translation, dict) and translation.get("status") in {"failed", "skipped"}:
+            entry["zh_hans"] = {
+                "status": translation.get("status"),
+                "reason": translation.get("reason", ""),
+            }
+        if record.metadata.get("binding"):
+            entry["binding"] = record.metadata.get("binding")
+            entry["raw"] = record.metadata.get("raw")
+        feedback = record.metadata.get("forecast_feedback")
+        if isinstance(feedback, dict) and feedback:
+            entry["forecast_feedback"] = feedback
         stages.append(entry)
     return {
         **result,

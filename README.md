@@ -29,7 +29,7 @@ This is the default use, and it doesn't compute a venue score. For the forecast 
 | Seven dimension scores | Originality, importance, claims supported, experimental soundness, writing, community value, and prior-work context. The bands are 2/4/6/8/10. |
 | Fatal-flaw check | APR keeps a label such as leakage or an unfair baseline only when the excerpt is in the paper **and** a second call, `fatal-verify`, agrees that the excerpt states that class. The `missing_closest_neighbor` label comes from related-work search, not from that call. |
 | Review report | `review_report.md`, next to `review.toml`. With reportlab installed, the same stage also writes `review_report.pdf`. |
-| Bilingual option | Set `bilingual = true` on `execute_review` and on `report` to write `en` and `zh-Hans` in one file. Export fails if a pair is missing. |
+| Bilingual option | Set `bilingual = true` on `execute_review` and on `report` to write `en` and `zh-Hans` in one file. Export fails if a pair is missing. A failed `zh-Hans` pass keeps the English review and retries translation on the next run. |
 | Annotated original PDF | The annotator highlights each cited evidence item, tags it in the margin (`E1`, `E2`, …), and adds a PDF comment from `APR reviewer`. |
 | Related work, if you add the stage | Keyword and metadata search (arXiv, OpenAlex, Semantic Scholar). The search doesn't send manuscript prose. |
 
@@ -90,7 +90,7 @@ A Spearman value doesn't tell an author what to revise. On the benchmark holdout
 | Second check before a fatal label | Yes. `fatal-verify` must agree that the excerpt states the class. `missing_closest_neighbor` comes from related-work search, not from that call. | The criticality grader reclassifies correctness findings, including false positives. The contract differs. | Not described as a second excerpt check. | Not described. |
 | Rank from a probability over official ratings | Yes. One call, three seats, probabilities on 1/3/5/6/8/10, rank = mean expected rating. | Integer score 1–6. | Not described. | Ensemble of integer overall scores in the published reviewer. Not a probability vector. |
 | Venue scale | ICLR bins from the 1–6 decision. Format profiles `iclr2027` and `aaai2027` (page limit, anonymity). AAAI is format only. | Optional venue **name** on a discipline rubric. The published score is 1–6, not the ICLR bin set. | Not a pinned ICLR/AAAI format profile. | The published prompt follows a NeurIPS-style form (soundness, presentation, contribution, overall, confidence). |
-| Bilingual export | `en` and `zh-Hans` in one file. Export fails if a pair is missing. | One language per run, `en` or `zh`. | Not described. | Not described. |
+| Bilingual export | `en` and `zh-Hans` in one file. Export fails if a pair is missing. A failed `zh-Hans` pass keeps English and retries next run. | One language per run, `en` or `zh`. | Not described. | Not described. |
 | Related work without sending the manuscript | Keyword and id/title/DOI lookups. Prose stays local. A provider that fails doesn't add a cap. | Bibliography check against CrossRef. The skill also names arXiv and DBLP. It sends reference metadata, not a five-family related-work search. | Not described. | Not described. |
 | Confidentiality guard for a public repository | `scripts/check_confidentiality.py` rejects review workdirs, page images, and submission-id patterns. | Not part of that project. | Not part of that project. | Not part of that project. |
 

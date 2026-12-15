@@ -215,6 +215,8 @@ def _rating_lines(package: ReviewPackage, language: str) -> list[str]:
         or not score.coefficient_set
     ):
         return [NO_OVERALL_ZH if language == "zh-Hans" else NO_OVERALL_EN]
+    from .rating import binding_term
+
     meta = score.metadata or {}
     cap_ids = meta.get("cap_ids") or []
     exemption_ids = meta.get("exemption_ids") or []
@@ -223,35 +225,50 @@ def _rating_lines(package: ReviewPackage, language: str) -> list[str]:
     status_label = status[1] if language == "zh-Hans" else status[0]
     none = "无" if language == "zh-Hans" else "none"
     bin_value = meta.get("venue_bin", score.value)
+    # Fusion packages with no dimension bands store 0.0 placeholders. Hide them.
+    show_dimensions = bool(meta.get("bands_after_ceiling"))
+    binding = binding_term(meta) if show_dimensions else None
     rank_note = ""
     if score.coefficient_set == "apr-fusion-v1":
         rank_value = float(meta.get("rank_score", score.value))
-        rank_note = _fusion_rank_note(meta, "zh-Hans", rank_value, float(score.scale_max))
+        rank_note = _fusion_rank_note(meta, language, rank_value, float(score.scale_max))
     if language == "zh-Hans":
-        return [
+        lines = [
             f"已声明评分 `{score.coefficient_set}`：ICLR 档 **{float(bin_value):.0f}**。"
             f"这不是拟合回归。{rank_note}",
-            f"- 加权平均：{meta.get('weighted')}",
-            f"- 门控 min(主张, 可靠性)：{meta.get('gate')}",
+        ]
+        if show_dimensions:
+            lines.extend([
+                f"- 加权平均：{meta.get('weighted')}",
+                f"- 门控 min(主张, 可靠性)：{meta.get('gate')}",
+                f"- 原始分：{meta.get('raw')}",
+                f"- 决定项：{binding}",
+            ])
+        lines.extend([
             f"- 上限：{', '.join(cap_ids) if cap_ids else none}",
             f"- 豁免：{', '.join(exemption_ids) if exemption_ids else none}",
             f"- 视觉状态：{status_label}",
             f"- 信心：{meta.get('confidence')}",
-        ]
-    rank_note_en = ""
-    if score.coefficient_set == "apr-fusion-v1":
-        rank_value = float(meta.get("rank_score", score.value))
-        rank_note_en = _fusion_rank_note(meta, "en", rank_value, float(score.scale_max))
-    return [
+        ])
+        return lines
+    lines = [
         f"Declared rating `{score.coefficient_set}`: ICLR bin **{float(bin_value):.0f}**. "
-        f"This is not a fitted regression.{rank_note_en}",
-        f"- Weighted mean: {meta.get('weighted')}",
-        f"- Gate min(claims, soundness): {meta.get('gate')}",
+        f"This is not a fitted regression.{rank_note}",
+    ]
+    if show_dimensions:
+        lines.extend([
+            f"- Weighted mean: {meta.get('weighted')}",
+            f"- Gate min(claims, soundness): {meta.get('gate')}",
+            f"- Raw score: {meta.get('raw')}",
+            f"- Binding: {binding}",
+        ])
+    lines.extend([
         f"- Caps: {', '.join(cap_ids) if cap_ids else none}",
         f"- Exemptions: {', '.join(exemption_ids) if exemption_ids else none}",
         f"- Visual status: {status_label}",
         f"- Confidence: {meta.get('confidence')}",
-    ]
+    ])
+    return lines
 
 
 def sort_issues(issues: list[ReviewIssue]) -> list[ReviewIssue]:

@@ -48,7 +48,7 @@ The 0.1.4 heading "the current contract is incomplete" is superseded as a descri
 
 ### 1. Produce a review from `run` — done for one adapter
 
-`execute_review` calls `OpenAICompatibleAdapter`, which snapshots the prompt and the raw response and validates them into canonical records. A schema failure, including an empty contribution or ledger list, retries once and then fails the stage. A missing rating dimension after anchor resolution fails the same way. Transport errors retry separately. `bilingual = true` adds a `zh-Hans` pass. `OpenAICompatibleVisionInspector` sends rendered page images. Fixture JSON and `DeterministicManuscriptAdapter` remain equal options. The synthetic example still imports `review_input.json` and does not call a model.
+`execute_review` calls `OpenAICompatibleAdapter`, which snapshots the prompt and the raw response and validates them into canonical records. A schema failure, including an empty contribution or ledger list, retries once and then fails the stage. A missing rating dimension after anchor resolution fails the same way. Transport errors retry separately. `bilingual = true` adds a `zh-Hans` pass. That pass is best-effort: a failure keeps the English review and retries translation on the next run. `OpenAICompatibleVisionInspector` sends rendered page images. Fixture JSON and `DeterministicManuscriptAdapter` remain equal options. The synthetic example still imports `review_input.json` and does not call a model.
 
 Still open: a provider-neutral SDK, and a seed on the model call. `doctor` lists `pydantic_ai` as `importable, not bundled` or `not installed`. It is not an adapter. That absence is no longer "the harness cannot produce a review."
 

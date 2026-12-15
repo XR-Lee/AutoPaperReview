@@ -1113,7 +1113,7 @@ class ReportParams(ParamsModel):
 
 class ReportStage(StageHandler):
     type_name = "report"
-    version = "16"
+    version = "17"
     params_model = ReportParams
     # The export gate and revision packet read the manuscript, so a manuscript
     # edit must miss this cache even when the upstream package hash is unchanged.
@@ -1163,6 +1163,12 @@ class ReportStage(StageHandler):
         )
         if gate_errors:
             raise ValueError("export gate failed:\n- " + "\n- ".join(gate_errors))
+        translation = package.metadata.get("zh_hans")
+        translation = translation if isinstance(translation, dict) else None
+        if translation and translation.get("status") == "failed" and len(languages) > 1:
+            # English judgments already succeeded. A failed translation must not
+            # discard them by failing the bilingual completeness gate.
+            languages = ["en"]
         if len(languages) > 1:
             package = ensure_package_languages(package, languages)
             package_gaps = package_bilingual_gaps(package, languages)
@@ -1182,6 +1188,12 @@ class ReportStage(StageHandler):
         markdown = render_markdown(package, languages=languages, fill_missing=False)
         if len(languages) > 1:
             require_bilingual_markdown(markdown)
+        if translation and translation.get("status") == "failed":
+            markdown = (
+                "zh-Hans translation failed. This report is English. "
+                "The next run retries translation without repeating the English judgments.\n\n"
+                + markdown
+            )
         markdown_path.write_text(markdown, encoding="utf-8", newline="\n")
         project_dir = context.loaded_config.path.parent
         (project_dir / "review_report.md").write_text(markdown, encoding="utf-8", newline="\n")
@@ -1227,21 +1239,31 @@ class ReportStage(StageHandler):
             annotated_pdf = True
             highlighted = sum(1 for item in placements if item.placement != "page-note")
             page_notes = sum(1 for item in placements if item.placement == "page-note")
-        _write_json(
-            summary_path,
-            {
-                "project_id": package.project_id,
-                "source_sha256": package.manuscript.sha256,
-                "issue_count": len(package.issues),
-                "language": languages[0],
-                "languages": list(languages),
-                "bilingual": len(languages) > 1,
-                "pdf": pdf_written,
-                "annotated_pdf": annotated_pdf,
-                "annotated_pdf_highlighted": highlighted,
-                "annotated_pdf_page_notes": page_notes,
-            },
-        )
+        from ..rating import binding_term
+
+        score_meta = package.overall_score.metadata if package.overall_score is not None else {}
+        binding = binding_term(score_meta)
+        summary = {
+            "project_id": package.project_id,
+            "source_sha256": package.manuscript.sha256,
+            "issue_count": len(package.issues),
+            "language": languages[0],
+            "languages": list(languages),
+            "bilingual": len(languages) > 1,
+            "pdf": pdf_written,
+            "annotated_pdf": annotated_pdf,
+            "annotated_pdf_highlighted": highlighted,
+            "annotated_pdf_page_notes": page_notes,
+        }
+        if binding is not None:
+            summary["raw"] = score_meta.get("raw")
+            summary["binding"] = binding
+        if translation:
+            summary["zh_hans"] = {
+                "status": translation.get("status"),
+                "reason": translation.get("reason", ""),
+            }
+        _write_json(summary_path, summary)
         artifacts = [
             _artifact(package_path, context, "review.package.release"),
             _artifact(feedback_path, context, "review.revision_feedback"),
@@ -1261,6 +1283,8 @@ class ReportStage(StageHandler):
                 "annotated_pdf": annotated_pdf,
                 "annotated_pdf_highlighted": highlighted,
                 "annotated_pdf_page_notes": page_notes,
+                **({"raw": summary["raw"], "binding": binding} if binding is not None else {}),
+                **({"zh_hans": summary["zh_hans"]} if translation else {}),
             },
         )
 
@@ -1575,6 +1599,9 @@ class ExecuteReviewParams(ParamsModel):
     temperature: float = 0
     json_object: bool = True
     bilingual: bool = False
+    # Optional cheaper pass. Unset uses the review model and command.
+    translation_model: str | None = None
+    translation_command: list[str] | str | None = None
     cheap: bool = False
     holistic_samples: int = Field(default=DEFAULT_HOLISTIC_SAMPLES, ge=1, le=8)
     holistic_temperature: float = Field(default=DEFAULT_HOLISTIC_TEMPERATURE, ge=0, le=2)
@@ -1623,6 +1650,8 @@ class ExecuteReviewStage(StageHandler):
             or params.judgments
             or params.packet_routes
             or params.cheap
+            or params.translation_model
+            or params.translation_command
         ):
             material["model_execution"] = {
                 "base_url": None if params.base_url is None else public_base_url(params.base_url),
@@ -1642,6 +1671,10 @@ class ExecuteReviewStage(StageHandler):
             if params.command:
                 # Added only when set, so configurations without a command keep their signatures.
                 material["model_execution"]["command"] = command_argv(params.command)
+            if params.translation_model:
+                material["model_execution"]["translation_model"] = params.translation_model
+            if params.translation_command:
+                material["model_execution"]["translation_command"] = command_argv(params.translation_command)
         packets: dict[str, str] = {}
         for stage_id in context.stage.depends_on:
             for path in sorted(context.dependency_dir(stage_id).glob("*.md")):
@@ -1712,6 +1745,16 @@ class ExecuteReviewStage(StageHandler):
                 "temperature": params.temperature,
                 "json_object": params.json_object,
                 "bilingual": params.bilingual,
+                **(
+                    {"translation_model": params.translation_model}
+                    if params.translation_model
+                    else {}
+                ),
+                **(
+                    {"translation_command": params.translation_command}
+                    if params.translation_command
+                    else {}
+                ),
                 "cheap": params.cheap,
                 "holistic_samples": params.holistic_samples,
                 "holistic_temperature": params.holistic_temperature,
@@ -1762,7 +1805,12 @@ class ExecuteReviewStage(StageHandler):
         for name in result.raw_artifact_names:
             path = context.stage_dir / name
             if path.is_file():
-                artifacts.append(_artifact(path, context, "review.adapter.raw"))
+                role = (
+                    "review.forecast_feedback"
+                    if name == "model/forecast-feedback.txt"
+                    else "review.adapter.raw"
+                )
+                artifacts.append(_artifact(path, context, role))
         return StageOutcome(
             artifacts=artifacts,
             metadata={

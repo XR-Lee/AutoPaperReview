@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..artifacts import artifact_from_path
 from ..integrity import assert_inside_workspace
 from ..models import ReviewPackage
-from ..rating import TieNote, apply_rating, calibrate_packages
+from ..rating import TieNote, apply_rating, binding_term, calibrate_packages
 from ..reporting import write_package_json
 from ..rubrics import COEFFICIENT_SET, FUSION_COEFFICIENT_SET
 from .base import StageContext, StageHandler, StageOutcome
@@ -48,7 +48,7 @@ class RateParams(ParamsModel):
 
 class RateStage(StageHandler):
     type_name = "rate"
-    version = "5"
+    version = "6"
     params_model = RateParams
 
     def signature_material(self, context: StageContext) -> dict[str, Any]:
@@ -76,13 +76,18 @@ class RateStage(StageHandler):
         write_package_json(package, output)
         score = package.overall_score
         metadata = score.metadata if score is not None else {}
+        binding = binding_term(metadata)
+        outcome = {
+            "coefficient_set": params.coefficient_set,
+            "value": None if score is None else score.value,
+            "cap_ids": metadata.get("cap_ids", []),
+        }
+        if binding is not None:
+            outcome["raw"] = metadata.get("raw")
+            outcome["binding"] = binding
         return StageOutcome(
             artifacts=[_artifact(output, context, "review.package.rated")],
-            metadata={
-                "coefficient_set": params.coefficient_set,
-                "value": None if score is None else score.value,
-                "cap_ids": metadata.get("cap_ids", []),
-            },
+            metadata=outcome,
         )
 
 
