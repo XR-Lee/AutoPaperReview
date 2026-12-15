@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
 from autopaperreview.contributions import extract_listed_contributions
 from autopaperreview.ledger import (
@@ -10,7 +11,9 @@ from autopaperreview.ledger import (
     build_ledger_claims,
 )
 from autopaperreview.literature import generate_related_work_queries
+from autopaperreview.related_work import derive_formulation
 from autopaperreview.reporting import render_markdown
+from autopaperreview.stages.builtin import _contribution_packet_lines
 from autopaperreview.export_gate import ExportGateParams, export_gate_errors
 from autopaperreview.models import LocalizedText, ReviewPackage, ReviewRoute, RouteKind
 
@@ -274,6 +277,412 @@ class ContributionLedgerTests(unittest.TestCase):
             issues=[beside, longer],
         )
         self.assertEqual([issue.id for issue in covering_contribution_issues(package, claims[0])], ["I-zh"])
+
+
+# Synthetic layouts only. Do not adapt a manuscript into these fixtures.
+_OFFICIAL = [
+    "We release a labelled corpus of short messages",
+    "We propose a calibration method for streaming filters",
+    "We report a study across four languages",
+]
+_CAPTION_WORDS = ("normalised", "hashed", "threshold")
+
+
+def _texts(items: list[dict[str, object]]) -> list[str]:
+    return [str(item["text"]) for item in items]
+
+
+class Issue88ContributionLayoutTests(unittest.TestCase):
+    """Caption steps and later procedures must not become C1–Cn.
+
+    The issue repro is the first test. The others are synthetic layouts that
+    hit the same extractor: captions, numbered headings, and a real list.
+    """
+
+    def test_issue_88_repro_keeps_the_introduction_list(self) -> None:
+        text = """Abstract
+We study spam filtering. Our main contribution is a careful benchmark.
+
+1. Introduction
+Filtering short messages is hard.
+Figure 1. Pipeline: (1) messages are normalised, (2) tokens are hashed, (3) a linear model scores them, (4) scores are calibrated, (5) a threshold is applied.
+In summary, our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+
+2. Related Work
+Nothing here.
+"""
+        items = extract_listed_contributions(text)
+        self.assertEqual([item["index"] for item in items], [1, 2, 3])
+        self.assertEqual(_texts(items), _OFFICIAL)
+        for word in _CAPTION_WORDS:
+            self.assertNotIn(word, " ".join(_texts(items)))
+
+    def test_repro_list_is_what_the_ledger_queries_and_packet_audit(self) -> None:
+        text = """Abstract
+We study spam filtering. Our main contribution is a careful benchmark.
+
+1. Introduction
+Filtering short messages is hard.
+Figure 1. Pipeline: (1) messages are normalised, (2) tokens are hashed, (3) a linear model scores them, (4) scores are calibrated, (5) a threshold is applied.
+In summary, our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+
+2. Related Work
+Nothing here.
+"""
+        claims = build_ledger_claims(text, manuscript_sha256="b" * 64)
+        self.assertEqual([claim.id for claim in claims], ["C1", "C2", "C3"])
+        self.assertEqual([claim.claim.primary for claim in claims], _OFFICIAL)
+        self.assertTrue(all(claim.metadata.get("kind") == "listed_contribution" for claim in claims))
+        targeted = [
+            query.query
+            for query in generate_related_work_queries(text)
+            if query.generated_from == "listed_contribution"
+        ]
+        self.assertEqual(len(targeted), 6)
+        blob = " ".join(targeted)
+        self.assertIn("corpus", blob)
+        self.assertIn("calibration", blob)
+        for word in _CAPTION_WORDS:
+            self.assertNotIn(word, blob)
+        packet = "\n".join(_contribution_packet_lines(text))
+        self.assertIn("`C1`: We release a labelled corpus of short messages", packet)
+        self.assertNotIn("normalised", packet)
+        self.assertEqual(derive_formulation(text).contributions, _OFFICIAL)
+
+    def test_long_caption_steps_do_not_displace_a_shorter_claim_list(self) -> None:
+        text = """Abstract
+We study spam filtering. Our main contribution is a careful benchmark.
+
+1. Introduction
+Figure 1. Pipeline: (1) messages are normalised before tokenisation in this caption block, (2) tokens are hashed into a fixed bucket map for the caption, (3) a linear model scores them on the stream in this caption, (4) scores are calibrated against a held-out slice in this caption, (5) a threshold is applied to each score in this caption.
+In summary, our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+
+2. Related Work
+Prior filters exist and must stay out of contribution three.
+"""
+        self.assertEqual(_texts(extract_listed_contributions(text)), _OFFICIAL)
+
+    def test_caption_after_the_list_does_not_extend_it(self) -> None:
+        text = """Our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+Figure 1. Extra view: (1) messages are normalised before tokenisation in this later caption, (2) tokens are hashed into a fixed bucket map in this later caption, (3) a linear model scores them on the stream in this later caption, (4) scores are calibrated against a held-out slice in this later caption.
+
+2. Related Work
+Prior filters exist and must stay out of contribution three.
+"""
+        items = extract_listed_contributions(text)
+        self.assertEqual(_texts(items), _OFFICIAL)
+        self.assertNotIn("Prior filters", " ".join(_texts(items)))
+
+    def test_multiline_table_and_figure_captions_are_skipped(self) -> None:
+        layouts = {
+            "wrapped figure": """Figure 1. Pipeline overview of the toy filter
+with five stages drawn left to right.
+(1) messages are normalised before tokenisation in this caption block
+(2) tokens are hashed into a fixed bucket map for the caption
+(3) a linear model scores them on the stream in this caption
+In summary, our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+""",
+            "we steps before the lead-in": """Our main contribution is a careful benchmark.
+Figure 1. Pipeline.
+(1) We normalise messages before they are hashed into buckets for the caption.
+(2) We hash tokens into a fixed vocabulary for the caption model.
+In summary, our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+""",
+            "table and fig labels": """Table 2. Ablation steps: (1) removing the gate drops the toy accuracy in this caption, (2) removing the loss drops recall in this caption, (3) removing the norm drops stability in this caption.
+Fig. 3: Encoder steps: (1) patches are flattened before the toy encoder in this caption, (2) positions are added before the first block in this caption.
+Tab. 1. Counts: (1) the train split has forty rows in this caption, (2) the test split has ten rows in this caption.
+Our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+""",
+            "same line lead-in": """Figure 1. Pipeline: (1) messages are normalised before tokenisation, (2) tokens are hashed into a fixed map. Our contributions are: (1) We release a labelled corpus of short messages. (2) We propose a calibration method for streaming filters. (3) We report a study across four languages.
+""",
+        }
+        for name, text in layouts.items():
+            with self.subTest(name=name):
+                self.assertEqual(_texts(extract_listed_contributions(text)), _OFFICIAL)
+
+    def test_figure_between_items_and_a_figure_mention_stay_in_the_list(self) -> None:
+        between = """Our contributions are:
+(1) We release a labelled corpus of short messages.
+Figure 1. Histogram of that corpus across bins.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+"""
+        self.assertEqual(_texts(extract_listed_contributions(between)), _OFFICIAL)
+        mentioned = """Our contributions are:
+(1) We release a labelled corpus and plot it in Figure 2 for four languages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+"""
+        items = extract_listed_contributions(mentioned)
+        self.assertIn("Figure 2", str(items[0]["text"]))
+        self.assertEqual(len(items), 3)
+        reference = """See Figure 1. The histogram is only a reference, not a caption block.
+In summary, our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+"""
+        self.assertEqual(_texts(extract_listed_contributions(reference)), _OFFICIAL)
+
+    def test_only_a_caption_list_is_not_promoted(self) -> None:
+        text = """Abstract
+Our main contribution is a careful benchmark.
+
+1. Introduction
+Figure 1. Pipeline: (1) messages are normalised before tokenisation in this caption, (2) tokens are hashed into a fixed bucket map in this caption, (3) a linear model scores them on the stream in this caption, (4) scores are calibrated against a held-out slice in this caption, (5) a threshold is applied to each score in this caption.
+
+2. Related Work
+Nothing.
+"""
+        self.assertEqual(extract_listed_contributions(text), [])
+        claims = build_ledger_claims(text, manuscript_sha256="d" * 64)
+        self.assertFalse(any(claim.metadata.get("kind") == "listed_contribution" for claim in claims))
+        self.assertFalse(any(claim.id.startswith("C") and claim.id[1:].isdigit() for claim in claims))
+
+    def test_numbered_headings_do_not_become_items_or_get_absorbed(self) -> None:
+        numbered = """Our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+
+2. Related Work
+Prior filters exist and must stay out of contribution two.
+"""
+        items = extract_listed_contributions(numbered)
+        self.assertEqual(len(items), 2)
+        self.assertNotIn("Prior filters", " ".join(_texts(items)))
+        self.assertNotIn("Related", str(items[-1]["text"]))
+        experiments = """Our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+
+3. Experiments
+The protocol is separate and must stay out of contribution two.
+"""
+        items = extract_listed_contributions(experiments)
+        self.assertNotIn("protocol", " ".join(_texts(items)).lower())
+        roman = """Our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+II. Experiments
+The protocol is separate and must stay out of contribution two.
+"""
+        self.assertNotIn("protocol", " ".join(_texts(extract_listed_contributions(roman))).lower())
+        references = """Our contributions are as follows:
+1. We introduce a toy streaming sketch instead of raw tables or logs.
+2. We construct a synthetic dataset containing labeled rows and matching notes.
+
+References
+1. A. Author. Filler Note About Registration Methods In Proceedings, 2019.
+2. B. Author. Another Filler Note With Enough Words To Pass, 2020.
+"""
+        items = extract_listed_contributions(references)
+        self.assertEqual([item["index"] for item in items], [1, 2])
+        self.assertNotIn("Filler", " ".join(_texts(items)))
+        self.assertNotIn("References", " ".join(_texts(items)))
+        dotted = """Abstract
+Our main contribution is a benchmark.
+
+1. Introduction
+Filtering short messages is hard for the toy setup in this fixture.
+
+Our contributions are as follows:
+1. We release a labelled corpus of short messages.
+2. We propose a calibration method for streaming filters.
+3. We report a study across four languages.
+
+2. Related Work
+Nothing here belongs in a contribution.
+"""
+        items = extract_listed_contributions(dotted)
+        self.assertEqual(_texts(items), _OFFICIAL)
+        self.assertNotIn("Introduction", " ".join(_texts(items)))
+
+    def test_introduction_lead_in_beats_the_abstract_list(self) -> None:
+        text = """Abstract
+Our contributions include:
+(1) We sketch a toy filter in the abstract only for this fixture.
+(2) We name an abstract-only baseline that the introduction replaces.
+
+1. Introduction
+In summary, our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+
+2. Related Work
+Done.
+"""
+        self.assertEqual(_texts(extract_listed_contributions(text)), _OFFICIAL)
+
+    def test_abstract_list_survives_when_the_introduction_has_only_a_caption(self) -> None:
+        text = """Abstract
+Our contributions are:
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+
+1. Introduction
+Figure 1. Pipeline: (1) messages are normalised before tokenisation in this caption, (2) tokens are hashed into a fixed bucket map in this caption, (3) a linear model scores them on the stream in this caption, (4) scores are calibrated against a held-out slice in this caption, (5) a threshold is applied to each score in this caption.
+The introduction has no second list.
+
+2. Related Work
+Done.
+"""
+        items = extract_listed_contributions(text)
+        self.assertEqual(_texts(items), _OFFICIAL)
+        self.assertNotIn("second list", " ".join(_texts(items)))
+
+    def test_later_procedure_does_not_replace_the_lead_in_list(self) -> None:
+        text = """Our contributions are:
+(1) We propose a fixture planner that models a toy signal over a long horizon.
+(2) Additional synthetic supervision is designed to characterize a fixture relevance score.
+(3) A placeholder forecaster is introduced to predict how that fixture score changes.
+
+The training procedure then repeats four numbered steps:
+(1) We sample a batch from the toy stream and write it into a buffer.
+(2) We update the gate using a fixed learning rate on that buffer.
+(3) We calibrate the threshold on a held-out slice of the same stream.
+(4) We repeat the update until the recorded loss is flat.
+
+Related Work
+Prior work stays outside the list.
+"""
+        items = extract_listed_contributions(text)
+        self.assertEqual(
+            _texts(items),
+            [
+                "We propose a fixture planner that models a toy signal over a long horizon",
+                "Additional synthetic supervision is designed to characterize a fixture relevance score",
+                "A placeholder forecaster is introduced to predict how that fixture score changes",
+            ],
+        )
+        bullets = """Our contributions are:
+• We release a labelled corpus of short messages for the toy task.
+• We propose a calibration method for streaming filters in this fixture.
+• We report a study across four languages on that same corpus.
+
+The training procedure then repeats two extra bullets:
+• We sample a batch from the toy stream into a fixed buffer.
+• We update the gate from a fixed rate on that buffer alone.
+"""
+        items = extract_listed_contributions(bullets)
+        self.assertEqual(len(items), 3)
+        self.assertNotIn("buffer", " ".join(_texts(items)))
+
+    def test_claim_verbs_beat_a_longer_list_without_a_lead_in(self) -> None:
+        text = """Abstract
+Our main contribution is a careful benchmark of toy filters.
+
+1. Introduction
+(1) messages are normalised before tokenisation in this long recipe step
+(2) tokens are hashed into a fixed bucket map for this long recipe step
+(3) a linear model scores them on the synthetic stream in this recipe
+(4) scores are calibrated against a held-out slice in this recipe step
+(5) a threshold is applied to each score at the end of this recipe
+
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+
+2. Related Work
+Nothing.
+"""
+        self.assertEqual(_texts(extract_listed_contributions(text)), _OFFICIAL)
+
+    def test_contributions_section_and_hyphenation_and_paragraphs(self) -> None:
+        section = """3. Contributions
+1. We introduce a toy streaming sketch instead of raw tables or logs.
+2. We construct a synthetic dataset containing labeled rows and matching notes.
+
+4. Experiments
+The protocol is separate.
+"""
+        items = extract_listed_contributions(section)
+        self.assertEqual([item["index"] for item in items], [1, 2])
+        self.assertNotIn("protocol", " ".join(_texts(items)))
+        later = """Related Work
+Smith lists two contributions. (1) They propose a filter with enough words to pass the length check here. (2) They release a corpus with enough words to pass the length check here.
+
+3. Contributions
+(1) We release a labelled corpus of short messages.
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+
+Experiments
+Done.
+"""
+        self.assertEqual(_texts(extract_listed_contributions(later)), _OFFICIAL)
+        hyphen = """Our contributions are:
+(1) We release a labelled cor-
+pus of short messages for the toy task.
+(2) We propose a calibration method for streaming filters.
+"""
+        items = extract_listed_contributions(hyphen)
+        self.assertIn("corpus", str(items[0]["text"]))
+        self.assertNotIn("cor-", str(items[0]["text"]))
+        paragraphs = """Our contributions are:
+(1) We release a labelled corpus of short messages.
+
+The release includes four languages and a fixed split.
+
+(2) We propose a calibration method for streaming filters.
+(3) We report a study across four languages.
+"""
+        self.assertIn("fixed split", str(extract_listed_contributions(paragraphs)[0]["text"]))
+        blanks = """Our contributions are:
+
+(1) We release a labelled corpus of short messages.
+
+(2) We propose a calibration method for streaming filters.
+
+(3) We report a study across four languages.
+"""
+        self.assertEqual(_texts(extract_listed_contributions(blanks)), _OFFICIAL)
+
+    def test_background_sentence_near_the_lead_in_does_not_drop_the_list(self) -> None:
+        text = """Contributions.
+Background notes stay in the preamble of this short fixture.
+(1) We release a labelled corpus of short messages for the toy task.
+(2) We propose a calibration method for streaming filters.
+Related Work
+Later text must stay outside the second contribution.
+"""
+        items = extract_listed_contributions(text)
+        self.assertEqual([item["index"] for item in items], [1, 2])
+        self.assertNotIn("Later text", " ".join(_texts(items)))
+
+    def test_public_synthetic_example_list_is_unchanged(self) -> None:
+        text = Path("examples/synthetic/related_work/manuscript.txt").read_text(encoding="utf-8")
+        items = extract_listed_contributions(text)
+        self.assertEqual(
+            _texts(items),
+            [
+                "We define a sequence-level holdout for monocular specimen pose so that frames from one specimen do not leak into training",
+                "We add a temporal fusion module on top of a public single-frame pose estimator",
+                "We report pose error in millimeters on the holdout split",
+            ],
+        )
 
 
 if __name__ == "__main__":
