@@ -39,11 +39,19 @@ MIN_BODY_CHARS_BEFORE_HEADING = 200
 RUNNING_WINDOW = 6
 RUNNING_LINE_SHARE = 0.8
 RUNNING_LINE_MIN_PAGES = 4
-# A margin ruler is a run of at least this many consecutive 3–4 digit lines.
+# Text-only fallback: a run this long is a ruler even with no word positions.
 LINE_NUMBER_MIN_PER_PAGE = 20
-# Words centered in this fraction of the page width are the margin band.
-_MARGIN_BAND = 0.08
+# With word positions, a fragment of this many 3–4 digit values is still a ruler.
+_RULER_MIN_RUN = 4
+# A normal ruler steps by 1, or by a few lines. A larger step is a figure gap.
+_RULER_MAX_STEP = 5
+_RULER_MAX_GAP = 20
+# A ruler sits this far from body text, in its own x column.
+_RULER_TEXT_GAP = 8.0
 _MARGIN_COLUMN_X = 12.0
+# Outer band, plus a wider side zone for line numbers that sit just inside it.
+_MARGIN_BAND = 0.08
+_RULER_SIDE_FRACTION = 0.25
 HEADING_MAX_CHARS = 80
 
 _REFERENCES_LINE = re.compile(r"^(?:\d+\.?\s+|[A-Z]\.\s+)?(?i:r\s?eferences|b\s?ibliography)$")
@@ -311,70 +319,171 @@ def _pymupdf_page_geometry(pdf: Path) -> tuple[list[float], list[list[tuple]]] |
     return widths, words
 
 
+def _increasing_runs(texts: list[str]) -> list[list[str]]:
+    """Split ``texts`` where the integer step is outside ``1.._RULER_MAX_GAP``."""
+    runs: list[list[str]] = []
+    for text in texts:
+        value = int(text)
+        if runs:
+            delta = value - int(runs[-1][-1])
+            if 1 <= delta <= _RULER_MAX_GAP:
+                runs[-1].append(text)
+                continue
+        runs.append([text])
+    return runs
+
+
+def _run_is_ruler(texts: list[str]) -> bool:
+    """A ruler fragment is at least four values whose typical step is small."""
+    if len(texts) < _RULER_MIN_RUN:
+        return False
+    steps = [int(b) - int(a) for a, b in zip(texts, texts[1:])]
+    median = sorted(steps)[len(steps) // 2]
+    return median <= _RULER_MAX_STEP
+
+
 def _margin_rulers(words: list[tuple], width: float) -> Counter[str]:
-    """3–4 digit words that form a consecutive vertical run in the margin band."""
-    band = width * _MARGIN_BAND
-    margin: list[tuple[float, float, str]] = []
+    """3–4 digit words in a margin or gutter column, including short fragments.
+
+    Word x is the signal. A column qualifies when it sits in the outer band, in
+    the side zone just inside that band, or in a gap with body text on both
+    sides (the gutter of a two-column page). A figure may skip up to
+    ``_RULER_MAX_GAP`` numbers. A table cell in the text block is not in one of
+    these columns, and a run whose typical step is large is not a ruler.
+    """
+    numeric: list[tuple[float, float, float, str]] = []
+    body: list[tuple[float, float, float, float]] = []
     for word in words:
         text = str(word[4])
-        if not _LINE_NUMBER.fullmatch(text):
-            continue
-        center = (float(word[0]) + float(word[2])) / 2
-        if center < band or center > width - band:
-            margin.append((float(word[1]), center, text))
-    if not margin:
+        x0, y0, x1, y1 = (float(word[0]), float(word[1]), float(word[2]), float(word[3]))
+        if _LINE_NUMBER.fullmatch(text):
+            numeric.append((y0, x0, x1, text))
+        else:
+            body.append((y0, y1, x0, x1))
+    if not numeric:
         return Counter()
-    margin.sort(key=lambda item: item[1])
-    columns: list[list[tuple[float, float, str]]] = []
-    for item in margin:
-        if columns and abs(item[1] - columns[-1][-1][1]) <= _MARGIN_COLUMN_X:
+    numeric.sort(key=lambda item: (item[1] + item[2]) / 2)
+    columns: list[list[tuple[float, float, float, str]]] = []
+    for item in numeric:
+        center = (item[1] + item[2]) / 2
+        if columns and abs(center - (columns[-1][-1][1] + columns[-1][-1][2]) / 2) <= _MARGIN_COLUMN_X:
             columns[-1].append(item)
         else:
             columns.append([item])
     kept: Counter[str] = Counter()
     for column in columns:
-        column.sort(key=lambda item: item[0])
-        run = [column[0][2]]
-        runs = [run]
-        for previous, current in zip(column, column[1:]):
-            if int(current[2]) == int(previous[2]) + 1:
-                run.append(current[2])
-            else:
-                run = [current[2]]
-                runs.append(run)
-        for group in runs:
-            if len(group) >= LINE_NUMBER_MIN_PER_PAGE:
-                kept.update(group)
+        if not _column_is_margin(column, body, width):
+            continue
+        ordered = sorted(column, key=lambda item: item[0])
+        for run in _increasing_runs([item[3] for item in ordered]):
+            if _run_is_ruler(run):
+                kept.update(run)
     return kept
 
 
-def _consecutive_line_number_indexes(lines: list[str]) -> set[int]:
-    """Indexes of standalone numbers in a long strictly consecutive run.
+def _column_is_margin(
+    column: list[tuple[float, float, float, str]],
+    body: list[tuple[float, float, float, float]],
+    width: float,
+) -> bool:
+    """True when ``column`` is a page margin or the gutter between text columns."""
+    centers = sorted((item[1] + item[2]) / 2 for item in column)
+    median_x = centers[len(centers) // 2]
+    band = width * _MARGIN_BAND
+    if median_x < band or median_x > width - band:
+        return True
+    y0 = min(item[0] for item in column) - 4
+    y1 = max(item[0] for item in column) + 12
+    x0 = min(item[1] for item in column)
+    x1 = max(item[2] for item in column)
+    left = False
+    right = False
+    for by0, by1, bx0, bx1 in body:
+        if by1 < y0 or by0 > y1:
+            continue
+        if bx0 < x1 and bx1 > x0:
+            return False
+        if bx1 <= x0 - _RULER_TEXT_GAP:
+            left = True
+        elif bx0 >= x1 + _RULER_TEXT_GAP:
+            right = True
+    if left and right:
+        return True
+    side = width * _RULER_SIDE_FRACTION
+    if right and not left and median_x < side:
+        return True
+    if left and not right and median_x > width - side:
+        return True
+    return False
 
-    A later number extends the newest run it continues, so two margin columns
-    that interleave in reading order stay separate. A table cell that is not
-    the next integer starts its own short run and is kept.
+
+def _consecutive_line_number_indexes(lines: list[str], *, fragments: bool) -> set[int]:
+    """Indexes of standalone ruler numbers when word positions are unavailable.
+
+    A later number extends the newest run it continues by one, so two margin
+    columns that interleave in reading order stay separate. A table cell that
+    is not the next integer starts its own short run and is kept. With
+    ``fragments``, a padded run of ``_RULER_MIN_RUN`` and two pieces of one
+    sequence separated by a figure are rulers too.
     """
     candidates = [
-        (index, int(line)) for index, line in enumerate(lines) if _LINE_NUMBER.fullmatch(line)
+        (index, int(line), line) for index, line in enumerate(lines) if _LINE_NUMBER.fullmatch(line)
     ]
     runs: list[list[int]] = []
     last_values: list[int] = []
-    for index, value in candidates:
+    for cand_index, (_index, value, _text) in enumerate(candidates):
         placed = False
         for run_index in range(len(runs) - 1, -1, -1):
             if value == last_values[run_index] + 1:
-                runs[run_index].append(index)
+                runs[run_index].append(cand_index)
                 last_values[run_index] = value
                 placed = True
                 break
         if not placed:
-            runs.append([index])
+            runs.append([cand_index])
             last_values.append(value)
     chosen: set[int] = set()
+
+    def take(run: list[int]) -> None:
+        for cand_index in run:
+            chosen.add(candidates[cand_index][0])
+
     for run in runs:
         if len(run) >= LINE_NUMBER_MIN_PER_PAGE:
-            chosen.update(run)
+            take(run)
+    if not fragments:
+        return chosen
+    for run in runs:
+        if len(run) < _RULER_MIN_RUN:
+            continue
+        if all(candidates[cand_index][2].startswith("0") for cand_index in run):
+            take(run)
+    parent = list(range(len(runs)))
+
+    def find(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    for left, run in enumerate(runs):
+        if len(run) < _RULER_MIN_RUN:
+            continue
+        start = candidates[run[0]][1]
+        for right, other in enumerate(runs):
+            if left == right or len(other) < _RULER_MIN_RUN:
+                continue
+            delta = start - candidates[other[-1]][1]
+            if 1 <= delta <= _RULER_MAX_GAP:
+                parent[find(left)] = find(right)
+    groups: dict[int, list[int]] = {}
+    for index in range(len(runs)):
+        groups.setdefault(find(index), []).append(index)
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        for index in members:
+            take(runs[index])
     return chosen
 
 
@@ -408,9 +517,11 @@ def _drop_line_numbers(
         margin = None
         if margin_numbers is not None and page_index < len(margin_numbers):
             margin = margin_numbers[page_index]
-        use_margin = margin is not None and sum(margin.values()) >= LINE_NUMBER_MIN_PER_PAGE
-        if use_margin:
-            assert margin is not None
+        # Any positioned ruler wins, including a fragment shorter than 20.
+        # Geometry that finds nothing still allows the long text-only run.
+        # Aggressive fragment rules apply only when positions were unavailable,
+        # so a body column geometry rejected is not deleted afterward.
+        if margin is not None and sum(margin.values()) > 0:
             counts = margin.copy()
             drop = set()
             for index, line in enumerate(lines):
@@ -418,7 +529,7 @@ def _drop_line_numbers(
                     counts[line] -= 1
                     drop.add(index)
         else:
-            drop = _consecutive_line_number_indexes(lines)
+            drop = _consecutive_line_number_indexes(lines, fragments=margin is None)
         tokens = [lines[index] for index in range(len(lines)) if index in drop]
         removed += len(tokens)
         removed_tokens.append(tokens)
@@ -672,12 +783,13 @@ def strip_page_furniture(
 ) -> tuple[list[str], dict[str, int]]:
     """Remove running headers and footers, page numbers, and margin line numbers.
 
-    A line number is a standalone run of three or four digits that increases by
-    one, at least ``LINE_NUMBER_MIN_PER_PAGE`` long, on that page. With
-    ``margin_numbers`` from word positions, only values that sit in the margin
-    band are removed. A short run, including a table cell, stays. The decision
-    is per page, so a supplement without a ruler keeps its numbers. A running
-    line is an identical line in the top or bottom ``RUNNING_WINDOW`` lines of
+    A line number is a standalone 3–4 digit value in a margin or gutter column.
+    Word positions remove a fragment of ``_RULER_MIN_RUN`` values there, and a
+    figure may open a gap of up to ``_RULER_MAX_GAP``. Without positions, a run
+    of ``LINE_NUMBER_MIN_PER_PAGE``, a padded fragment, or two pieces of one
+    sequence are removed. A table cell that is not in that sequence stays. The
+    decision is per page, so a supplement without a ruler keeps its numbers. A
+    running line is an identical line in the top or bottom ``RUNNING_WINDOW`` lines of
     at least ``RUNNING_LINE_SHARE`` of the pages; it is removed from those
     windows only. A page number is a first or last line equal to the page's own
     number.
