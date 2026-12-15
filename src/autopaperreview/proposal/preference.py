@@ -3,7 +3,7 @@
 from statistics import mean, pstdev
 
 from .data import digest
-from .prior_index import calibration_rows, historical_bounds, proposal_body
+from .prior_index import calibration_rows, canonical_key, historical_bounds, proposal_body
 
 
 def excerpts(proposal):
@@ -15,7 +15,7 @@ def panel(proposal, bank, round_number, exclude_key="", *, target_year=None, cut
     exclusions = {**exclusions, "exclude_text": exclusions.get("exclude_text") or proposal_body(proposal)}
     pool = sorted(
         (r for r, _ in calibration_rows(bank, bounds, excerpt_field="excerpts", exclude_key=exclude_key, **exclusions)),
-        key=lambda r: (r["target"], r["key"]),
+        key=lambda r: (r["target"], canonical_key(r["key"])),
     )
     if len(pool) < 15:
         raise ValueError(

@@ -2,7 +2,7 @@
 
 This is the full list of what tag `0.1.11` (2026-11-25) provides. The [README](../README.md) has the short version and the `forecast-k1` run instructions. Behavior below is the tag; the [Changelog](../CHANGELOG.md) records later unreleased changes on `pre-release`. Published Gate 1 and Gate 2 numbers for that tag, with the caveats, are in [metrics](metrics.md). They are not measurements of current `pre-release`. Promotion [#93](https://github.com/XR-Lee/AutoPaperReview/pull/93) (2026-12-03) skipped Gate 2 by owner decision.
 
-At tag `0.1.11` the proposal-review harness was not part of the release. On current `pre-release` the harness is in the tree and is still unreleased. See [proposal review](proposal-review.md) and the Unreleased section of the changelog.
+At tag `0.1.11` the proposal-review harness was not part of the release. On current `pre-release` the harness is in the tree and is still unreleased. The proposal harness is Linux-only (`fcntl` and `renameat2`). See [proposal review](proposal-review.md) and the Unreleased section of the changelog.
 
 ## What v0.1 provides
 

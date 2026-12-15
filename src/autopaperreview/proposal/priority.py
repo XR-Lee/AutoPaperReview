@@ -13,7 +13,7 @@ from .data import (
 )
 from .file_io import input_sha256, local_output, protect_cli_output, read_text
 from .leak_audit import LeakBlocked, apply_leak_audit, model_leak_judge, require_leak_judge
-from .sanitized import sanitize_proposal, seal
+from .sanitized import LEAK_MESSAGE, sanitize_proposal, seal
 from .exemplars import packet as example_packet
 from .overall_rank import expectation, features, predict
 from .preference import panel, score_panel
@@ -110,11 +110,17 @@ def stage_features(stage, verdict):
 
 
 def text_packet(doc):
-    """Allowlisted flat proposal. Nested objects and score fields do not pass."""
+    """Allowlisted flat proposal. Nested objects and score fields do not pass.
+
+    ``sanitize_proposal`` also rejects a bare alphabetic id and a leak that
+    appears only when fields are joined. Those messages are not visible to
+    ``label_leak_in``, which walks each field on its own. Both still stop the
+    packet. A field-list error stays a ``ValueError`` so the batch can fail.
+    """
     try:
         return sanitize_proposal(doc)
     except ValueError as exc:
-        if label_leak_in(doc):
+        if label_leak_in(doc) or str(exc) == f"proposal {LEAK_MESSAGE}":
             raise LeakBlocked(str(exc)) from exc
         raise
 

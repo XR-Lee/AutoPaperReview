@@ -4,7 +4,7 @@ from collections import Counter
 from math import log, sqrt
 
 from .data import filter_conclusion_sentences
-from .prior_index import calibration_rows, historical_bounds, proposal_body, words
+from .prior_index import calibration_rows, canonical_key, historical_bounds, proposal_body, words
 
 
 def tokens(proposal):
@@ -16,7 +16,7 @@ def packet(proposal, training, exclude_key="", *, target_year=None, cutoff_ms=No
     exclusions = {**exclusions, "exclude_text": exclusions.get("exclude_text") or proposal_body(proposal)}
     pool = sorted(
         calibration_rows(training, bounds, excerpt_field="excerpts", exclude_key=exclude_key, **exclusions),
-        key=lambda example: (example[0]["target"], example[0]["key"]),
+        key=lambda example: (example[0]["target"], canonical_key(example[0]["key"])),
     )
     if len(pool) < 8:
         raise ValueError("need at least eight distinct development examples")
@@ -34,7 +34,9 @@ def packet(proposal, training, exclude_key="", *, target_year=None, cutoff_ms=No
     examples = {}
     for i in range(4):
         band = pool[i * len(pool) // 4 : (i + 1) * len(pool) // 4]
-        r, dated = max(band, key=lambda example: (similarity(example[0]), example[0]["key"]))
+        r, dated = max(
+            band, key=lambda example: (similarity(example[0]), canonical_key(example[0]["key"]))
+        )
         examples[f"ex{i + 1}"] = {
             "idea": {
                 k: (v[:600] if v else None)

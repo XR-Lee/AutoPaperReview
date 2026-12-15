@@ -2,7 +2,7 @@
 
 # AutoPaperReview
 
-研究立项阶段可以使用 [Auto Proposal Review](docs/proposal-review.md)，评估一份 proposal 或 AutoPaperDraft 中的全部贡献候选。
+研究立项阶段可以使用 [Auto Proposal Review](docs/proposal-review.md)，评估一份 proposal 或 AutoPaperDraft 中的全部贡献候选。该 harness 仅支持 Linux（`fcntl` 与 `renameat2`）。
 
 AutoPaperReview（简称 APR）是一条在本地运行的审稿流水线。它有两种用法，分别单独运行：
 

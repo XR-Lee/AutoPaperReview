@@ -22,6 +22,9 @@ def register(parent):
     cli = parent.add_parser(
         "proposal-review", help="review research ideas before experiments"
     )
+    # `--command` on some subcommands uses dest ``command``, so the parent
+    # subparser value is not a reliable way to recognize this harness.
+    cli.set_defaults(proposal_harness=True)
     sub = cli.add_subparsers(dest="action", required=True)
     from .claim_review import register as register_claim_review
     from .clarification import register as register_clarification
