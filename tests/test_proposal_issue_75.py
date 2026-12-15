@@ -261,7 +261,10 @@ class PublishFollowUpTests(TestCase):
             self.assertFalse(dead.exists())
             self.assertEqual(decoy.read_text(encoding="utf-8"), "leave")
             self.assertEqual((kept / "note.txt").read_text(encoding="utf-8"), "keep")
-            self.assertFalse(list(root.glob(".apr-staging-*/")))
+            self.assertEqual(
+                [path for path in root.glob(".apr-staging-*") if path.is_dir()],
+                [],
+            )
 
     def test_publish_uses_the_destination_filesystem(self):
         shm = Path("/dev/shm")
