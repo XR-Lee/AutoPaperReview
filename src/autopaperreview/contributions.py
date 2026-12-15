@@ -2,9 +2,12 @@
 
 The list that becomes C1–Cn is chosen with structural checks only: a caption
 label, a contribution lead-in, a section heading, item order, an ordinal
-marker (First / Second / Finally), page furniture, column order, and whether
-an item starts with "We ". Whether a sentence is actually a contribution is
-left to the review harness.
+marker (First / Second / Finally), page furniture, column order, a margin
+line number, and surface cues on the item text. Those cues are a claim-word
+list (propose, introduce, present, show, release, first, novel, and the same
+kind of verb), a count of math symbols, and an instruction-verb list. They
+are not a judgment of whether the claim is true. A list has to sit in the
+introduction or after a contribution lead-in.
 """
 
 from __future__ import annotations
@@ -34,11 +37,20 @@ _STRONG_LEAD = re.compile(
     r"contributions\b"
     r")"
 )
-_PAREN = re.compile(r"\((\d{1,2})\)\s+")
+# The item body may start on the next line ("1.\\nWe present ...").
+_PAREN = re.compile(r"\((\d{1,2})\)(?:[^\S\n]+|(?=\n))")
 # A leading line number ("12 1. We ...") is not the item index.
 # Horizontal whitespace only, so a blank line is not swallowed into the next marker.
 _HSPACE = r"[^\S\n]"
-_DOTTED = re.compile(rf"(?m)^{_HSPACE}*(?:\d{{1,3}}{_HSPACE}+)?(\d{{1,2}})[.)]{_HSPACE}+")
+_DOTTED = re.compile(
+    rf"(?m)^{_HSPACE}*(?:\d{{1,3}}{_HSPACE}+)?(\d{{1,2}})[.)](?:{_HSPACE}+|(?=\n))"
+)
+# "(Sec. 4.1) ... (Sec. 4.2) ..." is an inline contribution list. The section
+# number is not the item index; the items are numbered in reading order.
+_SEC = re.compile(
+    r"\((?:sec(?:tion)?\.?|§)\s*\d{1,2}(?:\.\d{1,2})?\)(?:[^\S\n]+|(?=\n))",
+    re.IGNORECASE,
+)
 _ROMAN = re.compile(r"\(([ivx]+)\)\s+", re.IGNORECASE)
 _BULLET = re.compile(rf"(?m)^{_HSPACE}*[•●▪·*\-–]{_HSPACE}+")
 _ORDINAL = re.compile(
@@ -73,7 +85,7 @@ _NUMBERED_HEAD = re.compile(
 )
 _INTRO_HEADING = re.compile(
     r"(?im)^[ \t]*(?:#{1,6}[ \t]+)?"
-    r"(?:(?:\d{1,2}(?:\.\d+)*|[IVX]{1,4})[.)][ \t]+)?"
+    r"(?:(?:\d{1,2}(?:\.\d+)*|[IVX]{1,4})[.)]?[ \t]+)?"
     r"introduction\b"
 )
 _CONTRIB_HEADING = re.compile(
@@ -88,6 +100,24 @@ _LIST_ITEM_LINE = re.compile(
     r"(?:\(\d{1,2}\)|\d{1,2}[.)]|[•●▪\-–])\s+(.*)$"
 )
 _CLAIM_LINE = re.compile(r"(?i)^(?:we|our|this)\b")
+# Surface cues only. "first" and "novel" are included because a lead item
+# often starts "We present the first ..." or "A novel ...".
+_CLAIM_CUE = re.compile(
+    r"(?i)\b(?:propos(?:e|es|ed)|introduc(?:e|es|ed)|present(?:s|ed)?|"
+    r"show(?:s|n|ed)?|releas(?:e|es|ed)|devis(?:e|es|ed)|"
+    r"report(?:s|ed)?|publish(?:es|ed)?|design(?:s|ed)?|"
+    r"construct(?:s|ed)?|establish(?:es|ed)?|demonstrat(?:e|es|ed)|"
+    r"develop(?:s|ed)?|buil[dt]|builds|first|novel)\b"
+)
+_IMPERATIVE = re.compile(
+    r"(?i)^(?:we\s+|our\s+)?(?:sample|update|repeat|compute|calculate|"
+    r"initialize|initialise|train|optimise|optimize|minimise|minimize)\b"
+)
+_GREEK = re.compile(r"[\u0370-\u03FF]")
+_MATH_NAME = re.compile(
+    r"(?i)(?<![A-Za-z])(?:alpha|beta|gamma|lambda|sigma|theta|epsilon|omega|delta|mu|phi)\b"
+)
+_MATH_MARK = re.compile(r"(?i)\bexp\b|=\s*\{|\\[a-z]+")
 # Headings that end one contribution item without ending the scan. The
 # introduction often follows an abstract list and holds another list.
 _ITEM_HEADINGS = frozenset({"introduction", "abstract", "overview"})
@@ -148,7 +178,10 @@ _FURNITURE = re.compile(
     r")$"
 )
 _COLUMN_GAP = re.compile(r" {3,}")
-_LINE_NUMBER = re.compile(r"^\d{1,3}\s+(?=\d{1,2}[.)]\s+)")
+_LINE_NUMBER = re.compile(r"^\d{1,3}\s+(?=\d{1,2}[.)](?:\s+|$))")
+_MARGIN_NUMBER = re.compile(r"^\d{2,4}\s+(?=[A-Za-z(])")
+# A list this far from the lead-in is a later section, not the contribution list.
+_NEAR = 2400
 _CONTRIBUTION_HEADINGS = frozenset(
     {
         "contribution",
@@ -337,15 +370,31 @@ def _line_ends_window(line: str, *, line_offset: int, anchor: int) -> bool:
 
 
 def _dotted_continuation(window: str, match: re.Match[str]) -> bool:
-    """A wrapped line such as ``2. short messages`` continues the previous item."""
+    """A wrapped line such as ``2. short messages`` continues the previous item.
+
+    Item 1 after a contribution lead-in is the first claim even when the PDF
+    left it starting with a lowercase word or a digit ("we present the first",
+    "a novel", "12000 messages"). A later wrap is still a continuation.
+    """
+    if int(match.group(1)) == 1 and _lead_before(window, match.start()):
+        return False
     rest = window[match.end() :].lstrip()
+    # The next line's margin number ("15 We propose") is not a wrapped digit.
+    rest = _MARGIN_NUMBER.sub("", rest, count=1)
     return bool(rest) and (rest[0].islower() or rest[0].isdigit())
+
+
+def _margin_stripped(line: str) -> str:
+    """Drop a margin line number that pdftotext left in front of the words."""
+    stripped = _without_line_number(line).strip()
+    return _MARGIN_NUMBER.sub("", stripped).strip()
 
 
 def _next_content_line(text: str) -> str:
     for line in text.splitlines():
-        if line.strip():
-            return line.strip()
+        stripped = _margin_stripped(line)
+        if stripped:
+            return stripped
     return ""
 
 
@@ -395,6 +444,39 @@ def _soft_label_continues_list(text: str, line_start: int, line: str) -> bool:
     return False
 
 
+def _is_colon_label(line: str) -> bool:
+    """``3. Experiments:`` or ``3. Experiments: We ...`` is a contribution label."""
+    stripped = _margin_stripped(line)
+    if re.search(r"(?i):\s*(?:we|our|this)\b", stripped):
+        return True
+    return stripped.endswith(":")
+
+
+def _label_line_continues(text: str, line_start: int, line: str) -> bool:
+    """A bold ``Label:`` / ``Label: We ...`` item continues the same list.
+
+    ``3. Experiments`` followed by ``We evaluate`` is still a section. The
+    colon is what marks the line as the next contribution's label, including
+    when that label is Conclusion. A bare ``4. Conclusion`` still ends the list.
+    """
+    if not _is_colon_label(line):
+        return False
+    stripped = _margin_stripped(line)
+    current = _DOTTED.match(stripped)
+    if current is None:
+        return False
+    index = int(current.group(1))
+    if index < 2 or index > _MAX_INDEX:
+        return False
+    previous = _previous_dotted(text, line_start)
+    if previous is None or previous[0] != index - 1:
+        return False
+    if re.search(r"(?i):\s*(?:we|our|this)\b", stripped):
+        return True
+    rest = text[line_start + len(line.rstrip("\n")) : line_start + len(line.rstrip("\n")) + 500]
+    return re.match(r"(?i)(?:we|our|this)\b", _next_content_line(rest)) is not None
+
+
 def _paren_list_continues(text: str, line_start: int, line: str) -> bool:
     """A soft heading between ``(2)`` and ``(3)`` is not the end of the list."""
     if not _is_soft_heading(line) or _is_hard_heading(line):
@@ -415,7 +497,11 @@ def _window_end(text: str, anchor: int) -> int:
         newline = text.find("\n", pos)
         line_end = hard if newline == -1 or newline > hard else newline
         line = text[pos:line_end]
-        continues = _soft_label_continues_list(text, pos, line) or _paren_list_continues(text, pos, line)
+        continues = (
+            _soft_label_continues_list(text, pos, line)
+            or _paren_list_continues(text, pos, line)
+            or _label_line_continues(text, pos, line)
+        )
         if _line_ends_window(line, line_offset=pos, anchor=anchor) and not continues:
             return pos
         if line_end == hard:
@@ -602,11 +688,12 @@ def _runs(kind: str, matches: list[re.Match[str]], window: str) -> list[list[re.
     current: list[re.Match[str]] = []
     seen: set[int] = set()
     previous: re.Match[str] | None = None
+    ordered = kind in {"bullet", "sec"}
     for match in matches:
         if previous is not None:
-            prev_index = None if kind == "bullet" else _marker_index(kind, previous)
-            next_index = None if kind == "bullet" else _marker_index(kind, match)
-            consecutive = kind == "bullet" or (
+            prev_index = None if ordered else _marker_index(kind, previous)
+            next_index = None if ordered else _marker_index(kind, match)
+            consecutive = ordered or (
                 prev_index is not None and next_index is not None and next_index == prev_index + 1
             )
             if _gap_breaks(window[previous.end() : match.start()], consecutive=consecutive):
@@ -614,7 +701,7 @@ def _runs(kind: str, matches: list[re.Match[str]], window: str) -> list[list[re.
                     runs.append(current)
                 current = []
                 seen = set()
-        if kind == "bullet":
+        if ordered:
             current.append(match)
             previous = match
             continue
@@ -661,7 +748,10 @@ def _region_end(window: str, start: int, fallback: int) -> int:
 def _trim_list_introducer(region: str) -> str:
     """Drop a trailing paragraph that only introduces the next numbered list."""
     parts = re.split(r"\n\s*\n", region)
-    if len(parts) >= 2 and parts[-1].strip().endswith(":"):
+    if len(parts) < 2:
+        return region
+    tail = parts[-1].strip()
+    if tail.endswith(":") or re.search(r"(?i)\bwhere$", tail):
         return "\n\n".join(parts[:-1])
     return region
 
@@ -670,11 +760,46 @@ def _clean_body(region: str) -> str:
     kept: list[str] = []
     for line in region.splitlines():
         stripped = line.strip()
-        if stripped and (_FURNITURE.match(stripped) or _is_running_header(stripped)):
+        if not stripped:
+            kept.append("")
             continue
-        kept.append(line)
+        if _FURNITURE.match(stripped) or _is_running_header(stripped):
+            continue
+        kept.append(_margin_stripped(stripped))
     body = _TRAILING_HEADING.sub("", _collapse(_trim_list_introducer("\n".join(kept)))).strip(" ;.")
     return _TRAILING_HEADING.sub("", body).strip()
+
+
+def _claim_items(items: list[dict[str, object]]) -> int:
+    return sum(1 for item in items if _CLAIM_CUE.search(str(item.get("text", ""))))
+
+
+def _is_math_list(items: list[dict[str, object]]) -> bool:
+    """Definitions, loss lines, and f(x) = exp(...) examples are not claims."""
+    if _claim_items(items):
+        return False
+    blob = " ".join(str(item.get("text", "")) for item in items)
+    if _MATH_MARK.search(blob):
+        return True
+    greek = len(_GREEK.findall(blob))
+    names = len(_MATH_NAME.findall(blob))
+    equals = blob.count("=") + blob.count("∈") + blob.count("{")
+    if greek and equals:
+        return True
+    return names >= 1 and equals >= 2
+
+
+def _instruction_list(items: list[dict[str, object]]) -> bool:
+    """Sample / update / repeat steps are a procedure, not the claim list."""
+    if _claim_items(items):
+        return False
+    hits = sum(1 for item in items if _IMPERATIVE.match(str(item.get("text", "")).strip()))
+    return hits > 0 and hits * 2 >= len(items)
+
+
+def _after_where(text: str, pos: int) -> bool:
+    pre = text[max(0, pos - 180) : pos]
+    return re.search(r"(?i)\bwhere\b", pre[-90:]) is not None
 
 
 def _items_from_run(
@@ -687,14 +812,22 @@ def _items_from_run(
 ) -> list[dict[str, object]]:
     found: dict[int, dict[str, object]] = {}
     for ordinal, match in enumerate(run, start=1):
-        index = ordinal if kind == "bullet" else _marker_index(kind, match)
+        index = ordinal if kind in {"bullet", "sec"} else _marker_index(kind, match)
         if index is None:
             continue
         later = [item.start() for item in matches if item.start() > match.start()]
         fallback = later[0] if later else len(window)
         region = window[match.end() : _region_end(window, match.end(), fallback)]
         body = _clean_body(region)
-        if len(body) < 24 or not _accept_numbered_body(body):
+        # The lead-in already says this is item 1. A short or lowercase first
+        # sentence must not throw away the rest of the numbering.
+        lead_item = (
+            index == 1
+            and _lead_before(window, match.start())
+            and len(body) >= 8
+            and (_CLAIM_CUE.search(body) is not None or _looks_like_claim(body))
+        )
+        if (len(body) < 24 or not _accept_numbered_body(body)) and not lead_item:
             continue
         found[index] = {"index": index, "text": body[:600], "_pos": match.start()}
     if not found:
@@ -780,6 +913,7 @@ def _lists_from_text(window: str, *, require_start: bool = True) -> list[list[di
     lists: list[list[dict[str, object]]] = []
     for kind, pattern in (
         ("paren", _PAREN),
+        ("sec", _SEC),
         ("dotted", _DOTTED),
         ("roman", _ROMAN),
         ("bullet", _BULLET),
@@ -808,59 +942,110 @@ def _public_items(items: list[dict[str, object]]) -> list[dict[str, object]]:
     return [{"index": item["index"], "text": item["text"]} for item in items]
 
 
+def _pack(
+    items: list[dict[str, object]],
+    *,
+    position: int,
+    distance: int,
+    strong: bool,
+    intro: tuple[int, int] | None,
+) -> dict[str, object]:
+    return {
+        "items": _public_items(items),
+        "strong": strong,
+        "in_introduction": bool(intro and intro[0] <= position < intro[1]),
+        "kind": str(items[0].get("_kind") or ""),
+        "distance": distance,
+        "pos": position,
+    }
+
+
+def _plain_lists(lists: list[list[dict[str, object]]]) -> list[list[dict[str, object]]]:
+    plain = [items for items in lists if not items[0].get("_ordinal")]
+    return plain or lists
+
+
 def _collect(text: str, masked: str, anchors: list[_Anchor], intro: tuple[int, int] | None) -> list[dict[str, object]]:
     found: list[dict[str, object]] = []
     for anchor in anchors:
         end = _window_end(text, anchor.start)
-        lists = _lists_from_text(masked[anchor.start : end])
-        plain = [items for items in lists if not items[0].get("_ordinal")]
-        if plain:
-            lists = plain
-        elif not anchor.strong:
-            continue
+        window = masked[anchor.start : end]
+        lists = _plain_lists(_lists_from_text(window))
         if not lists:
             continue
-        if anchor.strong:
-            lists = [min(lists, key=lambda items: int(items[0]["_pos"]))]
+        if not anchor.strong and all(items[0].get("_ordinal") for items in lists):
+            continue
         for items in lists:
+            if items[0].get("_ordinal") and not anchor.strong:
+                continue
             position = anchor.start + int(items[0]["_pos"])
             found.append(
-                {
-                    "items": _public_items(items),
-                    "strong": anchor.strong,
-                    "in_introduction": bool(intro and intro[0] <= position < intro[1]),
-                    "kind": str(items[0].get("_kind") or ""),
-                }
+                _pack(
+                    items,
+                    position=position,
+                    distance=int(items[0]["_pos"]),
+                    strong=anchor.strong,
+                    intro=intro,
+                )
             )
     return found
 
 
-def _rank(candidate: dict[str, object]) -> tuple[int, int, int, int, int, int, int]:
-    """Prefer an introduction lead-in, then a claim-like list, then length.
+def _introduction_lists(text: str, masked: str, intro: tuple[int, int]) -> list[dict[str, object]]:
+    """Lists inside the introduction, including one that precedes the word contribution."""
+    window = masked[intro[0] : intro[1]]
+    found: list[dict[str, object]] = []
+    for items in _plain_lists(_lists_from_text(window)):
+        if items[0].get("_ordinal"):
+            pos = intro[0] + int(items[0]["_pos"])
+            if _STRONG_LEAD.search(text[max(0, pos - 500) : pos]) is None:
+                continue
+        position = intro[0] + int(items[0]["_pos"])
+        found.append(
+            _pack(
+                items,
+                position=position,
+                distance=int(items[0]["_pos"]),
+                strong=_lead_before(text, position),
+                intro=intro,
+            )
+        )
+    return found
 
-    ``strong`` is a "contributions are/include:" lead-in or a Contributions
-    heading. Inside that window only the first list is kept, so a later
-    procedure cannot outrank it. A list in which at least half the items
-    start with "We " outranks a recipe that does not. Among those lists, a
-    longer one wins, so two extra "We " prefixes cannot drop a real third
-    or fourth item.
+
+def _candidate_ok(candidate: dict[str, object], text: str) -> bool:
+    items = candidate["items"]
+    if not isinstance(items, list) or len(items) < 2:
+        return False
+    distance = int(candidate.get("distance", 0))
+    if not candidate.get("in_introduction") and distance > _NEAR:
+        return False
+    pos = int(candidate.get("pos", 0))
+    if _after_where(text, pos) and _claim_items(items) == 0:
+        return False
+    if _is_math_list(items) or _instruction_list(items):
+        return False
+    return True
+
+
+def _rank(candidate: dict[str, object]) -> tuple[int, int, int, int, int, int]:
+    """Prefer claim-like items, then the introduction, then a longer list.
+
+    A later paragraph of "X can ..., Moreover, X ..." loses to a list whose
+    items say propose, introduce, present, show, or release. Length is only
+    the tie break, so a longer feature list does not replace a shorter claim
+    list, and a longer claim list still beats a shorter one with the same cues.
     """
     items = candidate["items"]
     if not isinstance(items, list):
-        return (0, 0, 0, 0, 0, 0, 0)
-    we = sum(str(item["text"]).lower().startswith("we ") for item in items)
-    count = len(items)
-    strong = 1 if candidate["strong"] else 0
-    intro = 1 if candidate["in_introduction"] else 0
-    majority = 1 if count and we * 2 >= count else 0
+        return (0, 0, 0, 0, 0, 0)
     return (
-        1 if strong and intro else 0,
-        strong,
-        intro,
-        majority,
-        1 if count in {3, 4} else 0,
-        count,
-        we,
+        _claim_items(items),
+        1 if candidate.get("in_introduction") else 0,
+        1 if candidate.get("strong") else 0,
+        len(items),
+        -sum(1 for item in items if _IMPERATIVE.match(str(item.get("text", "")).strip())),
+        -int(candidate.get("distance", 0)),
     )
 
 
@@ -875,9 +1060,38 @@ def _candidates_from_stream(stream: str) -> list[dict[str, object]]:
     anchors = _anchors(masked)
     primary = [anchor for anchor in anchors if _in_regions(anchor.start, regions)]
     found = _collect(text, masked, primary, intro)
-    if found:
-        return found
-    return _collect(text, masked, anchors, intro)
+    if not found:
+        found = _collect(text, masked, anchors, intro)
+    if intro is not None:
+        found.extend(_introduction_lists(text, masked, intro))
+    return [candidate for candidate in found if _candidate_ok(candidate, text)]
+
+
+def _column_cells(line: str) -> tuple[str, str, bool]:
+    """Split one pdftotext line into left and right cells.
+
+    A margin line number is its own gap and is not a column. The column gutter
+    is the widest remaining gap. Indentation is not a gutter.
+    """
+    gaps = list(_COLUMN_GAP.finditer(line))
+    if not gaps:
+        return line.strip(), "", False
+
+    def ignored(gap: re.Match[str]) -> bool:
+        left = line[: gap.start()].strip()
+        return not left or re.fullmatch(r"\d{1,4}", left) is not None
+
+    content = [gap for gap in gaps if not ignored(gap)]
+    if not content:
+        return line[gaps[-1].end() :].strip(), "", False
+    width = max(gap.end() - gap.start() for gap in content)
+    gutter = [gap for gap in content if gap.end() - gap.start() == width][-1]
+    left = re.sub(r"^\s*\d{1,4}\s+", "", line[: gutter.start()]).strip()
+    right = line[gutter.end() :].strip()
+    # The other column beside a section heading is not the next contribution.
+    if _is_hard_heading(left) or _is_running_header(left):
+        right = ""
+    return left, right, True
 
 
 def _split_columns(text: str) -> tuple[str, str, bool]:
@@ -886,19 +1100,14 @@ def _split_columns(text: str) -> tuple[str, str, bool]:
     right: list[str] = []
     gaps = 0
     for line in text.splitlines():
-        parts = [part for part in _COLUMN_GAP.split(line.strip()) if part]
-        if len(parts) > 1:
+        left_cell, right_cell, split = _column_cells(line)
+        if split:
             gaps += 1
-            left.append(parts[0])
-            # The other column beside a section heading is not the next contribution.
-            if _is_hard_heading(parts[0]) or _is_running_header(parts[0]):
-                right.append("")
-            else:
-                right.append(parts[-1])
-            continue
-        left.append(parts[0] if parts else "")
-        right.append("")
-    return "\n".join(left), "\n".join(right), gaps >= 2
+        left.append(left_cell)
+        right.append(right_cell)
+    if gaps < 2:
+        return text, "", False
+    return "\n".join(left), "\n".join(right), True
 
 
 def _merge_item_ok(text: str) -> bool:
@@ -953,9 +1162,39 @@ def _merged_column_candidates(
                     "strong": cand["strong"],
                     "in_introduction": cand["in_introduction"],
                     "kind": kind,
+                    "distance": cand.get("distance", 0),
+                    "pos": cand.get("pos", 0),
                 }
             )
     return merged
+
+
+def _claim_lists_from_stream(
+    stream: str, *, strong: bool, in_introduction: bool
+) -> list[dict[str, object]]:
+    """Numbered claim lists that share a lead-in printed in the other column."""
+    text = _dehyphenate(stream)
+    if not text.strip():
+        return []
+    masked = _mask_spans(text, _caption_spans(text))
+    found: list[dict[str, object]] = []
+    for items in _plain_lists(_lists_from_text(masked)):
+        if items[0].get("_ordinal"):
+            continue
+        public = _public_items(items)
+        if _claim_items(public) == 0 or _is_math_list(public) or _instruction_list(public):
+            continue
+        found.append(
+            {
+                "items": public,
+                "strong": strong,
+                "in_introduction": in_introduction,
+                "kind": str(items[0].get("_kind") or ""),
+                "distance": int(items[0]["_pos"]),
+                "pos": int(items[0]["_pos"]),
+            }
+        )
+    return found
 
 
 def extract_listed_contributions(text: str) -> list[dict[str, object]]:
@@ -970,11 +1209,26 @@ def extract_listed_contributions(text: str) -> list[dict[str, object]]:
         candidates.extend(left_found)
         if right.strip():
             candidates.extend(_candidates_from_stream(right))
+            if any(cand.get("strong") or cand.get("in_introduction") for cand in left_found):
+                candidates.extend(
+                    _claim_lists_from_stream(
+                        right,
+                        strong=any(cand.get("strong") for cand in left_found),
+                        in_introduction=any(cand.get("in_introduction") for cand in left_found),
+                    )
+                )
         if not candidates:
             candidates.extend(_candidates_from_stream(text))
     else:
         for stream in _column_streams(text):
             candidates.extend(_candidates_from_stream(stream))
+    candidates = [
+        candidate
+        for candidate in candidates
+        if isinstance(candidate.get("items"), list)
+        and not _is_math_list(candidate["items"])
+        and not _instruction_list(candidate["items"])
+    ]
     if not candidates:
         return []
     best = max(candidates, key=_rank)

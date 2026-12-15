@@ -1015,5 +1015,263 @@ Finally, we score each message with a linear model on the toy stream in this fix
         self.assertEqual(extract_listed_contributions(narrative), [])
 
 
+def _layout_line(number: int | None, left: str, right: str = "") -> str:
+    """One pdftotext -layout line: margin number, left column, wide gutter, right column."""
+    prefix = f"{number:>3}    " if number else ""
+    if not right:
+        return f"{prefix}{left}"
+    pad = max(4, 56 - len(left))
+    return f"{prefix}{left}{' ' * pad}{right}"
+
+
+# Noisy pdftotext -layout shapes. Lengths are the contribution list, not the other column.
+PATTERN_CASES: list[tuple[str, str, int, tuple[str, ...], tuple[str, ...]]] = [
+    (
+        "first item lowercase",
+        "\n".join(
+            [
+                _layout_line(10, "1 Introduction", "margin"),
+                _layout_line(11, "Our contributions are as follows.", "notes"),
+                _layout_line(12, "1. we present the first labelled corpus of", "where alpha"),
+                _layout_line(13, "short messages for this toy task across", "= {0, 1} and"),
+                _layout_line(14, "four languages in the fixture.", "exp(-beta)."),
+                _layout_line(15, "2. We propose a calibration method for", "noise"),
+                _layout_line(16, "streaming filters on that same corpus.", "stays out"),
+                _layout_line(17, "3. A novel study is reported across four", "languages"),
+                _layout_line(18, "languages with a fixed public split.", "only"),
+                _layout_line(19, "4. We publish the code and the labelled split.", "here"),
+            ]
+        ),
+        4,
+        ("we present the first", "We propose", "A novel", "labelled split"),
+        ("alpha", "exp(", "{0, 1}"),
+    ),
+    (
+        "first item on the next line",
+        """
+1 Introduction
+Our contributions are as follows.
+12 1.
+13 We present the first labelled corpus of short messages for this toy task across four languages.
+14 2.
+15 We propose a calibration method for streaming filters in this fixture.
+16 3.
+17 A novel study is reported across four languages on that same public split.
+18 4.
+19 We publish the code and the labelled split for the toy task.
+""",
+        4,
+        ("We present the first", "We propose", "A novel", "labelled split"),
+        ("12 1", "13 We", "14 2"),
+    ),
+    (
+        "colon labels",
+        """
+1 Introduction
+Our contributions are summarised below.
+21 1. Corpus:
+22 We release a labelled corpus of short messages for the toy task.
+23 2. Filter:
+24 We propose a calibration method for streaming filters in this fixture.
+25 3. Experiments:
+26 We report a study across four languages on that same corpus.
+27 4. Conclusion:
+28 We publish the labelled split and the implementation for the toy task.
+
+2. Related Work
+Prior filters stay outside this list.
+""",
+        4,
+        ("Corpus:", "Filter:", "Experiments:", "Conclusion:", "We publish"),
+        ("Prior filters", "22 We", "28 We"),
+    ),
+    (
+        "feature prose later",
+        """
+1 Introduction
+(1) We propose a calibration method for streaming filters in this fixture.
+(2) We introduce a labelled corpus of short messages across four languages.
+(3) We devise a public split and release the implementation for the toy task.
+
+4. Model
+The contributions of the widget are:
+(1) The widget can score a stream in one pass on short messages today.
+(2) Moreover, the widget can adapt the threshold when the language changes.
+(3) The widget can skip empty messages without a second pass over the data.
+(4) The widget can cache the labelled split for the next call in the fixture.
+""",
+        3,
+        ("We propose", "We introduce", "We devise"),
+        ("widget can", "Moreover"),
+    ),
+    (
+        "feature prose after the anchor",
+        """
+1 Introduction
+The paper makes the following points about the toy filter.
+(1) We propose a calibration method for streaming filters in this fixture.
+(2) We introduce a labelled corpus of short messages across four languages.
+(3) We devise a public split and release the implementation for the toy task.
+
+The contributions of the widget are:
+(1) The widget can score a stream in one pass on short messages today.
+(2) Moreover, the widget can adapt the threshold when the language changes.
+(3) The widget can skip empty messages without a second pass over the data.
+(4) The widget can cache the labelled split for the next call in the fixture.
+""",
+        3,
+        ("We propose", "We introduce", "We devise"),
+        ("widget can", "Moreover"),
+    ),
+    (
+        "features in the other column",
+        "\n".join(
+            [
+                _layout_line(30, "1 Introduction", "other column"),
+                _layout_line(31, "Our contributions are as follows.", "notes"),
+                _layout_line(32, "(1) The widget can score a stream", "(1) We propose a calibration"),
+                _layout_line(33, "in one pass on short messages.", "method for streaming filters."),
+                _layout_line(34, "(2) Moreover, the widget can adapt", "(2) We introduce a labelled"),
+                _layout_line(35, "the threshold when language changes.", "corpus of short messages here."),
+                _layout_line(36, "(3) The widget can skip empty lines", "(3) We devise a public split"),
+                _layout_line(37, "without a second pass over data.", "and release the implementation."),
+            ]
+        ),
+        3,
+        ("We propose", "We introduce", "We devise"),
+        ("widget can", "Moreover"),
+    ),
+    (
+        "section enumeration",
+        "\n".join(
+            [
+                _layout_line(8, "1 Introduction", "margin"),
+                _layout_line(9, "Our contributions follow.", "notes stay out"),
+                _layout_line(10, "(Sec. 4.1) We propose a", "where alpha = {0, 1}"),
+                _layout_line(11, "calibration method for", "and exp(-beta) scales"),
+                _layout_line(12, "streaming filters here.", "a residual term only."),
+                _layout_line(13, "(Sec. 4.2) We introduce a", "The widget can score."),
+                _layout_line(14, "labelled corpus of short", "Moreover, it can adapt."),
+                _layout_line(15, "messages across four languages.", "That prose stays out."),
+            ]
+        ),
+        2,
+        ("We propose", "We introduce", "four languages"),
+        ("alpha", "exp(", "widget can"),
+    ),
+    (
+        "where definitions",
+        """
+1 Introduction
+We study a toy filter. Our contribution is empirical.
+The loss is defined as follows, where
+(1) alpha is the step size of the toy filter over the stream of short messages.
+(2) beta = {0, 1} is the binary mask applied to each short message in the batch.
+(3) exp(-gamma) scales the residual term of the calibration objective.
+""",
+        0,
+        (),
+        ("alpha", "exp("),
+    ),
+    (
+        "loss lines",
+        """
+The contribution of the objective is written below.
+(1) The loss equals exp(-alpha) plus a mask term beta for every short message.
+(2) The set of active items is written S = {x | x > 0} over the toy batch.
+(3) The total objective is L + lambda * L_reg with lambda kept small.
+""",
+        0,
+        (),
+        ("exp(", "L_reg"),
+    ),
+    (
+        "function examples",
+        """
+The contribution of each function is illustrated below.
+(1) f(x) = exp(-x) maps a positive input onto a small positive score.
+(2) g(x) = {0, 1} returns the binary mask for the same input token.
+(3) h(x) = alpha * x + beta is the linear case used by the toy filter.
+""",
+        0,
+        (),
+        ("exp(", "alpha"),
+    ),
+    (
+        "greek definitions",
+        """
+1 Introduction
+A contribution of the analysis is the following identity, where
+(1) α is the step size of the toy filter over the stream of short messages.
+(2) β ∈ {0, 1} is the binary mask applied to each short message.
+(3) γ = exp(−α) scales the residual of the calibration objective.
+""",
+        0,
+        (),
+        ("α", "exp"),
+    ),
+    (
+        "claims beside a where list",
+        """
+1 Introduction
+Our contributions are as follows.
+(1) We propose a calibration method for streaming filters in this fixture.
+(2) We introduce a labelled corpus of short messages across four languages.
+
+The symbols below are defined where
+(1) alpha is the step size of the toy filter over the stream of short messages.
+(2) beta = {0, 1} is the binary mask applied to each short message in the batch.
+(3) exp(-gamma) scales the residual term of the calibration objective.
+""",
+        2,
+        ("We propose", "We introduce"),
+        ("alpha", "exp(", "{0, 1}", "defined where"),
+    ),
+]
+
+
+class ContributionPatternTests(unittest.TestCase):
+    """Dev-set loss patterns on noisy two-column text, without giving back the wins."""
+
+    def test_pattern_cases(self) -> None:
+        for name, text, expected, present, absent in PATTERN_CASES:
+            with self.subTest(name=name):
+                items = extract_listed_contributions(text)
+                self.assertEqual([item["index"] for item in items], list(range(1, expected + 1)))
+                joined = " ".join(_texts(items))
+                for token in present:
+                    self.assertIn(token, joined)
+                for token in absent:
+                    self.assertNotIn(token, joined)
+
+    def test_instruction_taxonomy_and_table_rows_stay_empty(self) -> None:
+        procedure = """
+1 Introduction
+Training proceeds as follows.
+1. Sample a batch of short messages from the labelled corpus in this fixture.
+2. Update the gate on that batch for one step of the toy filter.
+3. Repeat the update until the calibration loss stops falling on the stream.
+4. Save the threshold and the labelled split for the next run of the fixture.
+"""
+        taxonomy = """
+2. Related Work
+Prior filters fall into four groups.
+(1) Lexical filters score each token of a short message independently today.
+(2) Sequence filters read the whole message before assigning a label here.
+(3) Hybrid filters mix both signals on the same fixed public split today.
+(4) Adaptive filters change the threshold as the language changes here.
+"""
+        table = """
+1 Introduction
+Table 2. Toy numeric rows for this fixture only.
+1. 0.91 0.88 0.90 0.87
+2. 0.87 0.86 0.85 0.84
+3. 0.93 0.91 0.92 0.90
+"""
+        self.assertEqual(extract_listed_contributions(procedure), [])
+        self.assertEqual(extract_listed_contributions(taxonomy), [])
+        self.assertEqual(extract_listed_contributions(table), [])
+
+
 if __name__ == "__main__":
     unittest.main()
