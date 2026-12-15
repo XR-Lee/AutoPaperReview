@@ -211,11 +211,24 @@ class WordPositionTableTests(unittest.TestCase):
             self.assertEqual(extractor, "pymupdf")
             raw_lines = [line.strip() for line in raw[0].splitlines() if line.strip()]
             self.assertLess(raw_lines.index("Baseline-A"), raw_lines.index("SSIM"))
-            result = main_pdf.read_manuscript_pdf(path, extractor="pymupdf")
+            # CI images have no Poppler binary, so this must succeed from word positions.
+            with patch.object(main_pdf.shutil, "which", return_value=None):
+                result = main_pdf.read_manuscript_pdf(path, extractor="pymupdf")
         self.assertEqual(result.extractor, "pymupdf")
         lines = [" ".join(line.split()) for line in result.pages[0].splitlines()]
         self.assertEqual([line for line in lines if line in _QUALITY_ROWS], list(_QUALITY_ROWS))
         self.assertEqual([line for line in lines if line in _QUALITY_PROSE], list(_QUALITY_PROSE))
+
+    def test_word_positions_keep_scaled_rows_without_poppler(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            for kind in ("wide", "compact", "narrow"):
+                with self.subTest(kind=kind):
+                    path = _pdf(Path(folder) / f"{kind}.pdf", [_page(kind)])
+                    with patch.object(main_pdf.shutil, "which", return_value=None):
+                        result = main_pdf.read_manuscript_pdf(path, extractor="pymupdf")
+                    lines = [" ".join(line.split()) for line in result.pages[0].splitlines()]
+                    self.assertEqual([line for line in lines if line in _EXPECTED_ROWS], list(_EXPECTED_ROWS))
+                    self.assertEqual([line for line in lines if line in _PROSE], list(_PROSE))
 
 
 class TableRepairFallbackTests(unittest.TestCase):

@@ -64,7 +64,8 @@ _TABLE_LAYOUT_PAGE_LIMIT = 8
 _TABLE_SOURCE_CHAR_LIMIT = 128 * 1024
 _TABLE_LAYOUT_BYTE_LIMIT = 256 * 1024
 _WORD_ROW_Y = 1.5
-_WORD_CELL_GAP = 12.0
+# Wider than a word space, narrower than the gap between scaled table columns.
+_WORD_CELL_GAP = 8.0
 _WORD_COLUMN_X = 8.0
 
 
@@ -430,7 +431,8 @@ def _drop_line_numbers(
 
 
 def _cluster_word_lines(words: list[tuple]) -> list[list[tuple]]:
-    ordered = sorted(words, key=lambda word: (-float(word[1]), float(word[0])))
+    # PyMuPDF word y grows downward, so the top of the page is the smaller y.
+    ordered = sorted(words, key=lambda word: (float(word[1]), float(word[0])))
     lines: list[list[tuple]] = []
     for word in ordered:
         if lines and abs(float(word[1]) - float(lines[-1][0][1])) <= _WORD_ROW_Y:
