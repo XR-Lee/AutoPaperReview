@@ -2,7 +2,7 @@ English | [Simplified Chinese](README.zh-CN.md)
 
 # AutoPaperReview
 
-For research ideas before experiments, use the [Auto Proposal Review harness](docs/proposal-review.md). It can review a standalone proposal or every candidate in an AutoPaperDraft contribution file.
+For research ideas before experiments, use the [Auto Proposal Review harness](docs/proposal-review.md). It can review a standalone proposal or every candidate in an AutoPaperDraft contribution file. The proposal harness is Linux-only (`fcntl` and `renameat2`).
 
 AutoPaperReview (APR) is a local pipeline that reviews a manuscript. It has two uses, and each one is a separate run:
 

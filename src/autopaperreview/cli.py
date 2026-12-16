@@ -1536,6 +1536,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if getattr(args, "proposal_harness", False):
+            from .proposal.file_io import require_proposal_platform
+
+            require_proposal_platform()
         return int(args.func(args))
     except (PipelineError, RuntimeError, ValidationError, ValueError, OSError, ImportError) as exc:
         print(f"error: {exc}", file=sys.stderr)

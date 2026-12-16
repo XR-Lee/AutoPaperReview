@@ -324,6 +324,18 @@ def hard_model_failure(exc: BaseException) -> bool:
     )
 
 
+_FD9799E_RECEIPT_KEYS = frozenset({"request", "state", "output"})
+
+
+def fd9799e_receipt(entry: object) -> bool:
+    """A claims or panel file written before the reply field existed.
+
+    The keys are exactly ``request``, ``state``, and ``output``. Leak-audit
+    receipts are a different object and stay on the current reply protocol.
+    """
+    return isinstance(entry, Mapping) and set(entry) == _FD9799E_RECEIPT_KEYS
+
+
 def require_business_receipt(entry: Mapping, stage: str) -> None:
     """Reject a legacy receipt whose command metadata is not a current success."""
     message = f"stale {stage} result; rerun this stage"

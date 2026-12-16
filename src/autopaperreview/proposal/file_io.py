@@ -8,6 +8,7 @@ import hashlib
 import os
 import shutil
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -177,6 +178,29 @@ def _protected_alias(info: os.stat_result, destination: Path | None) -> bool:
     if file_identity(current) != file_identity(info):
         return False
     return _absolute(destination) != origin
+
+
+def _sweep_abandoned_staging(directory: int) -> None:
+    """Remove ``.apr-staging-*`` directories a killed publisher left behind.
+
+    The caller holds the destination directory lock, so a live publisher is
+    not creating one of these names. Other temporary names stay.
+    """
+    for name in os.listdir(directory):
+        if not name.startswith(".apr-staging-"):
+            continue
+        try:
+            info = os.lstat(name, dir_fd=directory)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            continue
+        child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+        try:
+            _empty_directory(child)
+        finally:
+            os.close(child)
+        os.rmdir(name, dir_fd=directory)
 
 
 def _empty_directory(directory: int) -> None:
@@ -507,6 +531,7 @@ class _Output:
 
         fcntl.flock(self.directory, fcntl.LOCK_EX)
         try:
+            _sweep_abandoned_staging(self.directory)
             self._publish_critical(content, replace=replace)
         finally:
             fcntl.flock(self.directory, fcntl.LOCK_UN)
@@ -905,3 +930,23 @@ def write_text(path: Path, content: str) -> None:
     else:
         with _pinned_output(path) as output:
             output.publish(content, replace=True)
+
+
+PROPOSAL_PLATFORM_ERROR = "proposal harness requires Linux (fcntl and renameat2)"
+
+
+def require_proposal_platform() -> None:
+    """Proposal publish and directory locks need Linux ``fcntl`` and ``renameat2``.
+
+    A proposal command calls this before it creates a work directory. A missing
+    ``fcntl`` import or a libc without ``renameat2`` raises ``ImportError``.
+    """
+    if sys.platform != "linux":
+        raise ImportError(PROPOSAL_PLATFORM_ERROR)
+    try:
+        import fcntl  # noqa: F401
+    except ImportError as exc:
+        raise ImportError(PROPOSAL_PLATFORM_ERROR) from exc
+    libc = ctypes.CDLL(None, use_errno=True)
+    if not hasattr(libc, "renameat2"):
+        raise ImportError(PROPOSAL_PLATFORM_ERROR)

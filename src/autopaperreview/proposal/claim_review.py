@@ -17,8 +17,8 @@ from .clarification_protocol import outside_scope
 from .data import digest, read, require_distinct_output, write
 from .file_io import local_output, protect_cli_output
 from .leak_audit import (
-    apply_leak_audit, hard_model_failure, model_leak_judge, payload_sha256, require_leak_judge,
-    same_model_value, strict_model_value,
+    apply_leak_audit, fd9799e_receipt, hard_model_failure, model_leak_judge, payload_sha256,
+    require_leak_judge, same_model_value, strict_model_value,
 )
 from .material import ORDER, material
 from .outcome_screen import units
@@ -110,8 +110,17 @@ def request(stage, body, cache, offline, *, leak_judge=None):
             if not same_model_value(result.get("output"), parsed):
                 raise ValueError("cached output does not match the strict reply")
             return promote(result)
+        # fd9799e wrote {request, state, output} and no reply. Validate that
+        # output and replay it. A newer receipt that fails the reply check is
+        # present, so it is not reported as missing.
+        if fd9799e_receipt(result):
+            try:
+                validate(stage, result["output"], body)
+            except (KeyError, TypeError) as exc:
+                raise ValueError(f"cached {stage} receipt {key} is not reusable") from exc
+            return promote(result)
         if offline:
-            raise ValueError(f"missing cached {stage} receipt {key}")
+            raise ValueError(f"cached {stage} receipt {key} is not reusable")
     if offline:
         raise ValueError(f"missing cached {stage} receipt {key}")
     result = {"request": descriptor, "state": "invalid", "output": {}}
