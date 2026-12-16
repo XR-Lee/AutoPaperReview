@@ -207,14 +207,27 @@ def _fusion_rank_note(meta: dict[str, object], language: str, rank_value: float,
     return f" Rank score {rank_value:.2f} on a 1–6 decision scale."
 
 
+def _modality_line(package: ReviewPackage, language: str) -> str | None:
+    """A text-only run says the score was not a figure inspection. Other runs add no line."""
+    if package.metadata.get("modality") != "text":
+        return None
+    if language == "zh-Hans":
+        return "- 审稿模态：`text`。未提供图，不要把分数读成看图结论。"
+    return "- Review modality: `text`. Figures were not shown; do not read a score as a figure inspection."
+
+
 def _rating_lines(package: ReviewPackage, language: str) -> list[str]:
     score = package.overall_score
+    modality = _modality_line(package, language)
     if (
         score is None
         or score.method != OverallScoreMethod.declared_formula
         or not score.coefficient_set
     ):
-        return [NO_OVERALL_ZH if language == "zh-Hans" else NO_OVERALL_EN]
+        lines = [NO_OVERALL_ZH if language == "zh-Hans" else NO_OVERALL_EN]
+        if modality:
+            lines.append(modality)
+        return lines
     meta = score.metadata or {}
     cap_ids = meta.get("cap_ids") or []
     exemption_ids = meta.get("exemption_ids") or []
@@ -228,7 +241,7 @@ def _rating_lines(package: ReviewPackage, language: str) -> list[str]:
         rank_value = float(meta.get("rank_score", score.value))
         rank_note = _fusion_rank_note(meta, "zh-Hans", rank_value, float(score.scale_max))
     if language == "zh-Hans":
-        return [
+        lines = [
             f"已声明评分 `{score.coefficient_set}`：ICLR 档 **{float(bin_value):.0f}**。"
             f"这不是拟合回归。{rank_note}",
             f"- 加权平均：{meta.get('weighted')}",
@@ -238,20 +251,24 @@ def _rating_lines(package: ReviewPackage, language: str) -> list[str]:
             f"- 视觉状态：{status_label}",
             f"- 信心：{meta.get('confidence')}",
         ]
-    rank_note_en = ""
-    if score.coefficient_set == "apr-fusion-v1":
-        rank_value = float(meta.get("rank_score", score.value))
-        rank_note_en = _fusion_rank_note(meta, "en", rank_value, float(score.scale_max))
-    return [
-        f"Declared rating `{score.coefficient_set}`: ICLR bin **{float(bin_value):.0f}**. "
-        f"This is not a fitted regression.{rank_note_en}",
-        f"- Weighted mean: {meta.get('weighted')}",
-        f"- Gate min(claims, soundness): {meta.get('gate')}",
-        f"- Caps: {', '.join(cap_ids) if cap_ids else none}",
-        f"- Exemptions: {', '.join(exemption_ids) if exemption_ids else none}",
-        f"- Visual status: {status_label}",
-        f"- Confidence: {meta.get('confidence')}",
-    ]
+    else:
+        rank_note_en = ""
+        if score.coefficient_set == "apr-fusion-v1":
+            rank_value = float(meta.get("rank_score", score.value))
+            rank_note_en = _fusion_rank_note(meta, "en", rank_value, float(score.scale_max))
+        lines = [
+            f"Declared rating `{score.coefficient_set}`: ICLR bin **{float(bin_value):.0f}**. "
+            f"This is not a fitted regression.{rank_note_en}",
+            f"- Weighted mean: {meta.get('weighted')}",
+            f"- Gate min(claims, soundness): {meta.get('gate')}",
+            f"- Caps: {', '.join(cap_ids) if cap_ids else none}",
+            f"- Exemptions: {', '.join(exemption_ids) if exemption_ids else none}",
+            f"- Visual status: {status_label}",
+            f"- Confidence: {meta.get('confidence')}",
+        ]
+    if modality:
+        lines.append(modality)
+    return lines
 
 
 def sort_issues(issues: list[ReviewIssue]) -> list[ReviewIssue]:

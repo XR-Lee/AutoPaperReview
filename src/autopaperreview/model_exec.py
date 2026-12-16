@@ -1761,8 +1761,10 @@ class ModelSession:
         }
         if self.command:
             from .command_transport import command_label
+            from .modality import TEXT
 
             metadata["command"] = command_label(self.command)
+            metadata["modality"] = TEXT
         return metadata
 
     def reject(
@@ -2792,6 +2794,7 @@ _SOURCE_TEXT_HEADING = "\n## Source Text\n"
 # does not end it.
 _PACKET_SECTIONS_AFTER_SOURCE = (
     "\n## Figures (mandatory inspection)",
+    "\n## Figures (not available)",
     "\n## Listed contributions (audit each one)",
     "\n## Related-Work Queries",
     "\n## Retrieved Sources",
@@ -4201,7 +4204,13 @@ def _run_judgments(
     holistic_meta: dict[str, Any] | None = None
 
     def packet_for(judgment: str) -> tuple[str | None, str]:
-        return select_packet(judgment, request.packets, request.routes, settings["packet_routes"])
+        route_id, text = select_packet(judgment, request.packets, request.routes, settings["packet_routes"])
+        if session.command:
+            from .modality import TEXT, apply_review_modality
+
+            # The stored packet stays the vision wording. Only the command user message changes.
+            text = apply_review_modality(text, TEXT)
+        return route_id, text
 
     judgments: list[str] = settings["judgments"]
     if "contributions" in judgments:
@@ -4470,6 +4479,7 @@ def _run_judgments(
             "egress": session.egress,
             "manuscript_left_machine": session.manuscript_left_machine,
             **({} if holistic_meta is None else {"holistic_rating": holistic_meta}),
+            **({} if not session.command else {"modality": "text"}),
         },
     )
 
