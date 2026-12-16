@@ -7,7 +7,8 @@ CLI such as Claude Code or Codex CLI:
 - The system prompt goes to a temporary file when the command names
   ``{system_file}``. Otherwise it is placed ahead of the conversation.
 - The conversation goes on stdin. A schema retry arrives as one prompt that
-  quotes the earlier reply and the validation error.
+  quotes the earlier reply and the validation error. A plain error line
+  (quota, rate limit, or ``Error:``) is a transport failure, not a schema retry.
 - ``{model}`` in the command is replaced by the stage's ``model``.
 - The process runs in an empty temporary directory with the scrubbed
   environment of the CVPR tier command backend: credential variables and
@@ -17,6 +18,8 @@ CLI such as Claude Code or Codex CLI:
   stderr, and the adapter recovers the reply. Proposal and leak callers pass
   ``strict=True``: stdout must be exactly one JSON value, and any stderr text
   fails the call before a verdict is read.
+- Figure-inspection sentences are replaced in the user message before this
+  transport runs. This module still sends text only and still refuses a page image.
 
 Sampling settings (``temperature``, ``response_format``) are not passed on.
 APR cannot see where the CLI sends the manuscript, so the session treats a
@@ -26,6 +29,7 @@ command as remote egress.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -43,8 +47,75 @@ COMMAND_REQUEST_URL = "http://command.invalid/chat/completions"
 _PLACEHOLDERS = ("{system_file}", "{model}")
 
 
+# Quota is fatal. A rate limit is retried by the model session. Anything else fails once.
+_QUOTA_TEXT = re.compile(
+    r"(?i)(?:"
+    r"\b402\b"
+    r"|payment required"
+    r"|insufficient[_\s-]?quota"
+    r"|quota exceeded"
+    r"|exceeded your (?:current )?quota"
+    r"|usage balance exhausted"
+    r"|credit balance"
+    r"|out of credits"
+    r"|insufficient credits"
+    r"|billing"
+    r")"
+)
+_RATE_TEXT = re.compile(
+    r"(?i)(?:"
+    r"\b429\b"
+    r"|too many requests"
+    r"|rate[- ]limit"
+    r")"
+)
+_PLAIN_ERROR_TEXT = re.compile(r"(?i)\A\s*(?:error|fatal|exception)\s*:")
+
+
 class CommandTransportError(RuntimeError):
-    """The command failed in a way that another transport try would not fix."""
+    """A command failure. ``kind`` is ``quota``, ``rate_limit``, or ``fail``.
+
+    Quota is not retried. A rate limit is retried by the model session.
+    ``fail`` is a single failure, including a plain error line that is not a
+    judgment and must not be sent back as a schema retry.
+    """
+
+    def __init__(self, message: str, *, kind: str = "fail") -> None:
+        super().__init__(message)
+        self.kind = kind if kind in {"quota", "rate_limit", "fail"} else "fail"
+
+
+def transport_failure_kind(text: str) -> str:
+    """Classify command output: ``quota``, ``rate_limit``, or ``fail``."""
+    if _QUOTA_TEXT.search(text):
+        return "quota"
+    if _RATE_TEXT.search(text):
+        return "rate_limit"
+    return "fail"
+
+
+def plain_reply_failure(text: str) -> tuple[str, str] | None:
+    """A stdout body that must not be schema-retried, or None when it is a judgment attempt.
+
+    A JSON object, including a malformed-looking object the model meant as a
+    judgment, stays on the schema path. A fenced reply does too. Quota and
+    rate-limit text, and a line that is only ``Error:``, ``Fatal:``, or
+    ``Exception:``, are transport failures.
+    """
+    stripped = text.strip()
+    if not stripped or stripped.startswith("```"):
+        return None
+    if stripped.startswith("{"):
+        try:
+            value = json.loads(stripped)
+        except json.JSONDecodeError:
+            value = None
+        if isinstance(value, dict):
+            return None
+    kind = transport_failure_kind(stripped)
+    if kind == "fail" and _PLAIN_ERROR_TEXT.match(stripped) is None:
+        return None
+    return kind, stripped[:500]
 
 
 def command_argv(value: object) -> list[str]:
@@ -108,7 +179,11 @@ def reply_text(stdout: str) -> tuple[str, dict[str, Any]]:
     if not envelope:
         return stdout, {}
     if payload.get("is_error"):
-        raise CommandTransportError("command reported an error: " + str(payload.get("result"))[:300])
+        message = str(payload.get("result"))[:300]
+        raise CommandTransportError(
+            "command reported an error: " + message,
+            kind=transport_failure_kind(message),
+        )
     if payload.get("stop_reason") == "max_tokens":
         raise CommandTransportError("command reply stopped at max_tokens")
     notes: dict[str, Any] = {}
@@ -254,7 +329,10 @@ def run_command(
         stderr = completed.stderr.decode("utf-8", errors="replace")
         if completed.returncode != 0:
             detail = (stderr or stdout).strip()[:500]
-            raise CommandTransportError(f"command exited {completed.returncode}: {detail}")
+            raise CommandTransportError(
+                f"command exited {completed.returncode}: {detail}",
+                kind=transport_failure_kind(detail),
+            )
         if not stdout.strip():
             raise CommandTransportError("command wrote nothing to stdout")
         if strict:
@@ -276,6 +354,13 @@ def make_command_transport(argv: list[str], *, model: str) -> Callable[[urllib.r
         system, prompt = flatten_messages(list(body.get("messages") or []))
         stdout, latency = run_command(argv, system=system, prompt=prompt, model=model, timeout=timeout)
         text, notes = reply_text(stdout)
+        failure = plain_reply_failure(text)
+        if failure is not None:
+            kind, snippet = failure
+            raise CommandTransportError(
+                f"command reply is an error, not a judgment: {snippet}",
+                kind=kind,
+            )
         envelope: dict[str, Any] = {
             "object": "chat.completion",
             "model": body.get("model") or model,

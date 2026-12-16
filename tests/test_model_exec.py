@@ -1449,6 +1449,12 @@ class BilingualJudgmentTests(unittest.TestCase):
             self.assertEqual(review_entry["drop_counts"]["zh_hans_translation"], 1)
             self.assertEqual(review_entry["zh_hans"]["status"], "failed")
             self.assertEqual(report_entry["zh_hans"]["status"], "failed")
+            self.assertGreater(review_entry["model_calls"]["fresh"], 0)
+            self.assertIn("reused", review_entry["model_calls"])
+            self.assertEqual(
+                status["model_calls"]["fresh"],
+                sum(item.get("model_calls", {}).get("fresh", 0) for item in status["stages"]),
+            )
             english_title = package["issues"][0]["title"]["primary"]
             second = run_pipeline(config)
             self.assertEqual(server.counts["contributions"], 1)

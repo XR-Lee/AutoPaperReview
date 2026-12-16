@@ -35,6 +35,13 @@ from ..ledger import PENDING_CONTRIBUTION_RISK_EN, apply_contribution_audits
 from ..export_gate import ExportGateParams, export_gate_errors
 from ..bilingual_coverage import package_bilingual_gaps, require_bilingual_markdown
 from ..figures import caption_inventory, sibling_pdf
+from ..modality import (
+    FIGURE_INSPECTION_HEADING,
+    FIGURE_INSPECTION_PARAGRAPH,
+    TEXT,
+    VISUAL_ROUTE_FIGURE_LINE,
+    text_only_instruction_sha256,
+)
 from ..hashing import digest_excerpt, hash_json, sha256_file
 from ..i18n import ensure_package_languages, normalize_languages
 from ..integrity import build_integrity_records, collect_inventory
@@ -102,11 +109,9 @@ def _figure_packet_lines(source_path: Path, source_text: str, route_kind: RouteK
         return []
     lines = [
         "",
-        "## Figures (mandatory inspection)",
+        FIGURE_INSPECTION_HEADING,
         "",
-        "Open the original PDF page image for every numbered figure and table graphic. "
-        "A caption restated from Source Text is not inspection. Each figure-backed issue "
-        "must name the figure id, the page, and one visible mark that is not in the caption.",
+        FIGURE_INSPECTION_PARAGRAPH,
         "",
     ]
     if pdf is not None:
@@ -119,7 +124,7 @@ def _figure_packet_lines(source_path: Path, source_text: str, route_kind: RouteK
     else:
         lines.append("- Caption inventory from extracted text: none")
     if route_kind == RouteKind.visual:
-        lines.append("- This visual route must cover every inventoried Figure. Skipping a teaser or qualitative panel is a review defect.")
+        lines.append(VISUAL_ROUTE_FIGURE_LINE)
     return lines
 
 
@@ -895,6 +900,8 @@ class ConsensusStage(StageHandler):
             "consensus_rule": "exact-normalized-v1",
             "input_package_count": len(packages),
         }
+        if any(package.metadata.get("modality") == TEXT for package in packages):
+            metadata["modality"] = TEXT
         related_payloads = [
             package.metadata["related_work"]
             for package in packages
@@ -1254,6 +1261,7 @@ class ReportStage(StageHandler):
             "annotated_pdf": annotated_pdf,
             "annotated_pdf_highlighted": highlighted,
             "annotated_pdf_page_notes": page_notes,
+            **({} if package.metadata.get("modality") != TEXT else {"modality": TEXT}),
         }
         if binding is not None:
             summary["raw"] = score_meta.get("raw")
@@ -1285,6 +1293,7 @@ class ReportStage(StageHandler):
                 "annotated_pdf_page_notes": page_notes,
                 **({"raw": summary["raw"], "binding": binding} if binding is not None else {}),
                 **({"zh_hans": summary["zh_hans"]} if translation else {}),
+                **({} if package.metadata.get("modality") != TEXT else {"modality": TEXT}),
             },
         )
 
@@ -1670,7 +1679,11 @@ class ExecuteReviewStage(StageHandler):
             }
             if params.command:
                 # Added only when set, so configurations without a command keep their signatures.
+                # The instruction digest is the text-only wording, so a cached command
+                # judgment is not reused after that wording changes. HTTP signatures omit it.
                 material["model_execution"]["command"] = command_argv(params.command)
+                material["model_execution"]["modality"] = TEXT
+                material["model_execution"]["figure_instruction_sha256"] = text_only_instruction_sha256()
             if params.translation_model:
                 material["model_execution"]["translation_model"] = params.translation_model
             if params.translation_command:

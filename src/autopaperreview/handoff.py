@@ -185,7 +185,360 @@ def _outputs(loaded: LoadedConfig, manifest: RunManifest, run_dir: Path) -> list
             path = loaded.path.parent / name
             if path.is_file():
                 outputs.append({"stage_id": None, "role": "project.copy", "path": str(path)})
+        return outputs
+    # A forecast run has no report stage. Point at the rated package and the
+    # feedback file instead of an empty list. Report runs keep the list above.
+    for record in manifest.stages:
+        if record.status not in {StageStatus.success, StageStatus.skipped}:
+            continue
+        if record.type == "rate":
+            for artifact in record.outputs:
+                path = resolve_artifact_path(artifact, workspace=loaded.workspace, run_dir=run_dir)
+                outputs.append({"stage_id": record.id, "role": artifact.role, "path": str(path)})
+        elif record.type == "execute_review":
+            for artifact in record.outputs:
+                if Path(artifact.path).name != "forecast-feedback.txt":
+                    continue
+                path = resolve_artifact_path(artifact, workspace=loaded.workspace, run_dir=run_dir)
+                outputs.append({"stage_id": record.id, "role": artifact.role, "path": str(path)})
     return outputs
+
+
+def _empty_checks() -> dict[str, Any]:
+    return {
+        "schema_retries": 0,
+        "check_retries": 0,
+        "extra_calls": 0,
+        "rejected_by": {},
+        "stages": [],
+    }
+
+
+def _model_call_counts(manifest: RunManifest) -> dict[str, int]:
+    """Fresh and reused model calls recorded on the manifest."""
+    fresh = 0
+    reused = 0
+    for record in manifest.stages:
+        exchanges = record.metadata.get("model_exchanges") or []
+        if not isinstance(exchanges, list):
+            continue
+        for row in exchanges:
+            if isinstance(row, dict) and row.get("reused_prior_exchange"):
+                reused += 1
+            else:
+                fresh += 1
+    return {"fresh": fresh, "reused": reused}
+
+
+def _request_file(run_dir: Path, record: Any, relative: str) -> Path | None:
+    """The stored chat request for one exchange row."""
+    if record.status == StageStatus.failed:
+        attempt = record.metadata.get("attempt_dir")
+        if isinstance(attempt, str) and attempt:
+            candidate = run_dir / attempt / relative
+            if candidate.is_file():
+                return candidate
+    candidate = run_dir / "stages" / record.id / relative
+    if candidate.is_file():
+        return candidate
+    return None
+
+
+def _stage_checks(run_dir: Path, record: Any) -> dict[str, Any] | None:
+    exchanges = record.metadata.get("model_exchanges") or []
+    drop_counts = record.metadata.get("drop_counts") or {}
+    if not isinstance(exchanges, list):
+        exchanges = []
+    if not isinstance(drop_counts, dict):
+        drop_counts = {}
+    if not exchanges and not drop_counts:
+        return None
+    from .model_exec import retry_kind
+
+    schema = 0
+    check = 0
+    for row in exchanges:
+        if not isinstance(row, dict):
+            continue
+        try:
+            attempt = int(row.get("attempt") or 1)
+        except (TypeError, ValueError):
+            attempt = 1
+        if attempt <= 1:
+            continue
+        kind = "schema"
+        relative = row.get("request_path")
+        if isinstance(relative, str):
+            path = _request_file(run_dir, record, relative)
+            if path is not None:
+                try:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    payload = None
+                if isinstance(payload, dict):
+                    kind = retry_kind(payload, attempt)
+        if kind == "check":
+            check += 1
+        else:
+            schema += 1
+    rejected: dict[str, int] = {}
+    for key, value in drop_counts.items():
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            continue
+        rejected[str(key)] = value
+    return {
+        "stage_id": record.id,
+        "schema_retries": schema,
+        "check_retries": check,
+        "extra_calls": schema + check,
+        "rejected_by": dict(sorted(rejected.items())),
+    }
+
+
+def _review_checks(manifest: RunManifest, run_dir: Path) -> dict[str, Any]:
+    """Schema retries, pipeline-check retries, and rejected items, per stage."""
+    stages = []
+    for record in manifest.stages:
+        item = _stage_checks(run_dir, record)
+        if item is not None:
+            stages.append(item)
+    rejected: dict[str, int] = {}
+    for item in stages:
+        for key, value in item["rejected_by"].items():
+            rejected[key] = rejected.get(key, 0) + value
+    return {
+        "schema_retries": sum(item["schema_retries"] for item in stages),
+        "check_retries": sum(item["check_retries"] for item in stages),
+        "extra_calls": sum(item["extra_calls"] for item in stages),
+        "rejected_by": dict(sorted(rejected.items())),
+        "stages": stages,
+    }
+
+
+def _retry_notices(checks: dict[str, Any]) -> list[dict[str, Any]]:
+    notices = []
+    for item in checks["stages"]:
+        if not (item["schema_retries"] or item["check_retries"] or item["rejected_by"]):
+            continue
+        notices.append(
+            {
+                "stage_id": item["stage_id"],
+                "kind": "model_retries",
+                "schema_retries": item["schema_retries"],
+                "check_retries": item["check_retries"],
+                "extra_calls": item["extra_calls"],
+                "rejected_by": item["rejected_by"],
+                "instructions": (
+                    "This stage retried a judgment or dropped items. schema_retries counts extra "
+                    "calls after a reply failed schema validation. check_retries counts extra calls "
+                    "after a pipeline check. rejected_by counts dropped items by category. "
+                    "extra_calls is schema_retries plus check_retries."
+                ),
+            }
+        )
+    return notices
+
+
+def _load_json_object(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _float_list(value: Any) -> list[float]:
+    if not isinstance(value, list):
+        return []
+    numbers: list[float] = []
+    for item in value:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            return []
+        numbers.append(float(item))
+    return numbers
+
+
+def _reused_sample_ids(manifest: RunManifest) -> set[str]:
+    """Call names whose latest stored exchange was replayed."""
+    latest: dict[str, tuple[int, int, bool]] = {}
+    for record in manifest.stages:
+        if record.type != "execute_review":
+            continue
+        exchanges = record.metadata.get("model_exchanges") or []
+        if not isinstance(exchanges, list):
+            continue
+        for row in exchanges:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("judgment") or "")
+            if not name:
+                continue
+            try:
+                attempt = int(row.get("attempt") or 0)
+                transport = int(row.get("transport_try") or 0)
+            except (TypeError, ValueError):
+                continue
+            flag = bool(row.get("reused_prior_exchange"))
+            current = latest.get(name)
+            if current is None or (attempt, transport) >= (current[0], current[1]):
+                latest[name] = (attempt, transport, flag)
+    return {name for name, item in latest.items() if item[2]}
+
+
+def _forecast_score(
+    package: dict[str, Any],
+    *,
+    package_path: str,
+    feedback_path: str | None,
+    reused: set[str],
+) -> dict[str, Any] | None:
+    """Rank, K-sample mean, and the samples each number uses. Forecast only."""
+    metadata = package.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    rating = metadata.get("holistic_rating")
+    if not isinstance(rating, dict) or rating.get("mode") != "forecast":
+        return None
+    score = package.get("overall_score")
+    if not isinstance(score, dict):
+        return None
+    score_meta = score.get("metadata") if isinstance(score.get("metadata"), dict) else {}
+    if score_meta.get("fusion_variant") != "forecast-k1":
+        return None
+    forecast_values = _float_list(rating.get("forecast_samples"))
+    if not forecast_values:
+        return None
+    decisions = _float_list(rating.get("samples"))
+    votes = _float_list(rating.get("vote_samples"))
+    chairs = _float_list(rating.get("chair_samples"))
+    highs = _float_list(rating.get("high_samples"))
+    lows = _float_list(rating.get("low_samples"))
+    ids = [f"forecast-{index}" for index in range(1, len(forecast_values) + 1)]
+    samples: list[dict[str, Any]] = []
+    for index, sample_id in enumerate(ids):
+        row: dict[str, Any] = {
+            "id": sample_id,
+            "index": index + 1,
+            "forecast_mean": forecast_values[index],
+            "reused": sample_id in reused,
+        }
+        if index < len(decisions):
+            row["decision"] = decisions[index]
+        if index < len(votes):
+            row["vote_mean"] = votes[index]
+        if index < len(chairs):
+            row["chair_mean"] = chairs[index]
+        if index < len(highs):
+            row["high"] = highs[index]
+        if index < len(lows):
+            row["low"] = lows[index]
+        samples.append(row)
+    candidates = score_meta.get("candidates") if isinstance(score_meta.get("candidates"), dict) else {}
+    prefix: dict[str, Any] = {}
+    widths: list[tuple[int, str]] = []
+    for name in candidates:
+        if not isinstance(name, str) or not name.startswith("forecast-k"):
+            continue
+        width_text = name[len("forecast-k") :]
+        if width_text.isdigit():
+            widths.append((int(width_text), name))
+    for width, name in sorted(widths):
+        prefix[name] = {"value": candidates[name], "samples_used": ids[:width]}
+    if "forecast" in candidates:
+        prefix["forecast"] = {"value": candidates["forecast"], "samples_used": list(ids)}
+    paths = {"rated_package": package_path}
+    if feedback_path:
+        paths["forecast_feedback"] = feedback_path
+    return {
+        "rank": {
+            "value": score.get("value"),
+            "candidate": "forecast-k1",
+            "samples_used": ids[:1],
+        },
+        "k_sample_mean": {
+            "value": rating.get("forecast_mean"),
+            "samples_used": list(ids),
+        },
+        "decision": {
+            "value": rating.get("rating"),
+            "samples_used": list(ids),
+        },
+        "venue_bin": {
+            "value": score_meta.get("venue_bin"),
+            "samples_used": list(ids),
+            "from": "mean decision",
+        },
+        "samples": samples,
+        "prefix_candidates": prefix,
+        "paths": paths,
+        "note": (
+            "rank is forecast-k1, the first sample only. "
+            "k_sample_mean is the mean of every forecast sample. "
+            "venue_bin is the bin of the mean decision over every sample. "
+            "Stored prefix candidates stop at k3; samples lists every call."
+        ),
+    }
+
+
+def _simple_score(package: dict[str, Any], *, package_path: str) -> dict[str, Any] | None:
+    score = package.get("overall_score")
+    if not isinstance(score, dict) or "value" not in score:
+        return None
+    meta = score.get("metadata") if isinstance(score.get("metadata"), dict) else {}
+    block: dict[str, Any] = {
+        "rank": {"value": score.get("value"), "candidate": meta.get("fusion_variant")},
+        "paths": {"rated_package": package_path},
+    }
+    if "venue_bin" in meta:
+        block["venue_bin"] = {"value": meta.get("venue_bin")}
+    return block
+
+
+def _score_block(loaded: LoadedConfig, manifest: RunManifest, run_dir: Path) -> dict[str, Any] | None:
+    """The rated score, and for a forecast the samples each number uses."""
+    package: dict[str, Any] | None = None
+    package_path: str | None = None
+    feedback_path: str | None = None
+    for record in manifest.stages:
+        if record.status not in {StageStatus.success, StageStatus.skipped}:
+            continue
+        if record.type == "execute_review" and feedback_path is None:
+            for artifact in record.outputs:
+                if Path(artifact.path).name != "forecast-feedback.txt":
+                    continue
+                feedback_path = str(
+                    resolve_artifact_path(artifact, workspace=loaded.workspace, run_dir=run_dir)
+                )
+                break
+        if record.type != "rate" or package is not None:
+            continue
+        for artifact in record.outputs:
+            if artifact.role != "review.package.rated" and Path(artifact.path).name != "package.json":
+                continue
+            path = resolve_artifact_path(artifact, workspace=loaded.workspace, run_dir=run_dir)
+            loaded_package = _load_json_object(path)
+            if loaded_package is None:
+                continue
+            package = loaded_package
+            package_path = str(path)
+            break
+    if package is None or package_path is None:
+        return None
+    try:
+        block = _forecast_score(
+            package,
+            package_path=package_path,
+            feedback_path=feedback_path,
+            reused=_reused_sample_ids(manifest),
+        )
+    except (TypeError, ValueError):
+        block = None
+    if block is not None:
+        return block
+    try:
+        return _simple_score(package, package_path=package_path)
+    except (TypeError, ValueError):
+        return None
 
 
 NEXT_STEPS = {
@@ -200,6 +553,29 @@ NEXT_STEPS = {
     "stale": "Inputs changed after the last run. Call run.",
     "complete": "The review is complete. Read the files in outputs.",
 }
+
+QUOTA_NEXT = (
+    "The model command reported a quota or billing error. "
+    "Add credit or change the command, then call run. "
+    "Resubmitting the manuscript will not fix a quota error."
+)
+RATE_NEXT = (
+    "The model command hit a rate limit and the retries were used up. "
+    "Wait, then call run. A finished sample is replayed only for that same sample."
+)
+
+
+def _failure_next(stages: list[dict[str, Any]]) -> str:
+    """A backend-specific hint when the failure is quota or a rate limit."""
+    from .command_transport import transport_failure_kind
+
+    text = "\n".join(str(stage.get("error") or "") for stage in stages)
+    kind = transport_failure_kind(text)
+    if kind == "quota" or "quota or billing" in text:
+        return QUOTA_NEXT
+    if kind == "rate_limit":
+        return RATE_NEXT
+    return NEXT_STEPS["failed"]
 
 
 def run_status(config_path: str | Path, *, detail: bool = False) -> dict[str, Any]:
@@ -221,6 +597,8 @@ def run_status(config_path: str | Path, *, detail: bool = False) -> dict[str, An
             "notices": [],
             "changes": [],
             "outputs": [],
+            "model_calls": {"fresh": 0, "reused": 0},
+            "review_checks": _empty_checks(),
             "next": NEXT_STEPS["not_started"],
         }
     statuses = {stage.status for stage in manifest.stages}
@@ -268,8 +646,19 @@ def run_status(config_path: str | Path, *, detail: bool = False) -> dict[str, An
         feedback = record.metadata.get("forecast_feedback")
         if isinstance(feedback, dict) and feedback:
             entry["forecast_feedback"] = feedback
+        exchanges = record.metadata.get("model_exchanges")
+        if isinstance(exchanges, list) and exchanges:
+            fresh = sum(
+                1
+                for row in exchanges
+                if not (isinstance(row, dict) and row.get("reused_prior_exchange"))
+            )
+            entry["model_calls"] = {"fresh": fresh, "reused": len(exchanges) - fresh}
         stages.append(entry)
-    return {
+    checks = _review_checks(manifest, run_dir)
+    notices = _notices(loaded, manifest, run_dir, detail=detail)
+    notices.extend(_retry_notices(checks))
+    reported = {
         **result,
         "state": state,
         "stages": stages,
@@ -277,12 +666,21 @@ def run_status(config_path: str | Path, *, detail: bool = False) -> dict[str, An
             _present(request, loaded=loaded, run_dir=run_dir, detail=detail)
             for request in awaiting_requests(manifest)
         ],
-        "notices": _notices(loaded, manifest, run_dir, detail=detail),
+        "notices": notices,
         "changes": changes,
         "outputs": _outputs(loaded, manifest, run_dir),
+        "model_calls": _model_call_counts(manifest),
+        "review_checks": checks,
         "manuscript_left_machine": bool(manifest.metadata.get("manuscript_left_machine", False)),
-        "next": NEXT_STEPS[state],
+        "next": _failure_next(stages) if state == "failed" else NEXT_STEPS[state],
     }
+    try:
+        score = _score_block(loaded, manifest, run_dir)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        score = None
+    if score is not None:
+        reported["score"] = score
+    return reported
 
 
 def _clauses() -> dict[str, list[dict[str, Any]]]:

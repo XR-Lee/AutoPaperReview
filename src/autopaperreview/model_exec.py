@@ -35,7 +35,13 @@ string. The key value is not part of the stage signature.
 
 Connection errors, timeouts, HTTP 429, and HTTP 5xx are retried up to two
 times, with a 0.5s then 1s backoff. Any other HTTP 4xx fails immediately.
-Those transport retries are separate from the one schema retry.
+A command that reports a rate limit uses that same backoff. A quota or
+billing error fails immediately. A plain error line from a command is not
+sent back as a schema retry. Those transport retries are separate from the
+one schema retry.
+
+A stored reply is reused only for the same call. ``forecast-2`` may reuse a
+stored ``forecast-2`` with the same request bytes, and never another sample.
 """
 
 from __future__ import annotations
@@ -149,6 +155,11 @@ KNOWN_JUDGMENTS = TEXT_JUDGMENTS + OPTIONAL_JUDGMENTS
 DEFAULT_MODEL_TIMEOUT_SECONDS = 7200.0
 TRANSPORT_RETRIES = 2
 TRANSPORT_BACKOFF_SECONDS = (0.5, 1.0)
+# The user message complete() sends when a reply fails schema validation.
+# Status counts a later exchange as a schema retry when its prompt starts with this.
+SCHEMA_RETRY_PREAMBLE = (
+    "Validation failed. Return one JSON object that matches the schema and nothing else.\n"
+)
 _UNRESOLVED_ANCHOR = "excerpt does not occur in the manuscript or a retrieved snapshot"
 _HINTS: dict[str, tuple[str, ...]] = {
     "contributions": ("contribution",),
@@ -1595,6 +1606,24 @@ def _http_status(exc: BaseException) -> int | None:
     return code if isinstance(code, int) else None
 
 
+def _failure_kind(exc: BaseException) -> str:
+    """``quota``, ``rate_limit``, or ``fail`` for one transport exception.
+
+    HTTP status wins over text. A command error carries ``kind`` from the
+    transport. Quota is fatal. A rate limit is retried. Other command text,
+    including a plain ``Error:`` line, fails once and is not a schema retry.
+    """
+    status = _http_status(exc)
+    if status == 402:
+        return "quota"
+    if status == 429:
+        return "rate_limit"
+    kind = getattr(exc, "kind", None)
+    if kind in {"quota", "rate_limit", "fail"}:
+        return kind
+    return "fail"
+
+
 def _transport_disposition(exc: BaseException) -> str:
     """Return `retry` or `fail`. Schema retries are a separate path."""
     status = _http_status(exc)
@@ -1603,6 +1632,8 @@ def _transport_disposition(exc: BaseException) -> str:
             return "retry"
         return "fail"
     if isinstance(exc, (TimeoutError, socket.timeout, ConnectionError, urllib.error.URLError, OSError)):
+        return "retry"
+    if _failure_kind(exc) == "rate_limit":
         return "retry"
     return "fail"
 
@@ -1736,8 +1767,10 @@ class ModelSession:
             metadata["zh_hans"] = dict(self.zh_hans)
         if self.command:
             from .command_transport import command_label
+            from .modality import TEXT
 
             metadata["command"] = command_label(self.command)
+            metadata["modality"] = TEXT
         return metadata
 
     def reject(
@@ -1810,10 +1843,7 @@ class ModelSession:
                 {"role": "assistant", "content": text[:8000]},
                 {
                     "role": "user",
-                    "content": (
-                        "Validation failed. Return one JSON object that matches the schema "
-                        f"and nothing else.\n{_brief(first_error)}"
-                    ),
+                    "content": f"{SCHEMA_RETRY_PREAMBLE}{_brief(first_error)}",
                 },
             ]
             text = self._exchange(
@@ -1909,7 +1939,7 @@ class ModelSession:
         directory = self.scratch / "model"
         directory.mkdir(parents=True, exist_ok=True)
         if self.reuse_prior_exchanges:
-            reused = _reused_exchange_bytes(self.scratch, wire)
+            reused = _reused_exchange_bytes(self.scratch, wire, judgment=judgment)
             if reused is not None:
                 request_name, response_name = _exchange_names(judgment, attempt, 1)
                 request_path = directory / request_name
@@ -1962,6 +1992,10 @@ class ModelSession:
                         self.fail(
                             f"judgment {judgment} request failed after {TRANSPORT_RETRIES} "
                             f"transport retries: {last_detail}"
+                        )
+                    if _failure_kind(exc) == "quota":
+                        self.fail(
+                            f"judgment {judgment} stopped: quota or billing error, not retried. {last_detail}"
                         )
                     self.fail(f"judgment {judgment} request failed: {last_detail}")
                 type(self).sleeper(TRANSPORT_BACKOFF_SECONDS[index])
@@ -2082,13 +2116,42 @@ def _prior_model_directories(scratch: Path) -> list[Path]:
     return found
 
 
-def _reused_exchange_bytes(scratch: Path, wire: bytes) -> bytes | None:
-    """Newest stored response whose request bytes match `wire`.
+_REQUEST_NAME = re.compile(
+    r"(?P<stem>.+)\.attempt-[1-9][0-9]*(?:\.transport-[1-9][0-9]*)?\.request\.json"
+)
 
-    Error bodies are skipped. A timeout leaves the finished judgments on disk
-    so the next run does not pay for them again.
+
+def _call_identity(judgment: str) -> tuple[str, str | None]:
+    """Reuse key ``(judgment id, sample index)``.
+
+    ``forecast-2`` is judgment ``forecast``, sample ``2``. A trailing number is
+    the sample. ``fatal-verify`` has none, so the whole name is its own call.
+    Two forecast samples send the same request bytes and must not share a reply.
+    """
+    stem = _safe_name(judgment)
+    head, separator, tail = stem.rpartition("-")
+    if separator and head and tail.isdigit():
+        return head, tail
+    return stem, None
+
+
+def _request_stem(filename: str) -> str | None:
+    match = _REQUEST_NAME.fullmatch(filename)
+    if match is None:
+        return None
+    return match.group("stem")
+
+
+def _reused_exchange_bytes(scratch: Path, wire: bytes, *, judgment: str) -> bytes | None:
+    """Newest stored response for this call whose request bytes match ``wire``.
+
+    The call is ``(judgment id, sample index)`` plus the request hash. A stored
+    ``forecast-1`` never answers ``forecast-2``. Error bodies are skipped. A
+    timeout leaves the finished judgments on disk so the next run does not pay
+    for them again.
     """
     digest = sha256_bytes(wire)
+    identity = _call_identity(judgment)
     newest: tuple[float, bytes] | None = None
     for model_dir in _prior_model_directories(scratch):
         try:
@@ -2096,6 +2159,9 @@ def _reused_exchange_bytes(scratch: Path, wire: bytes) -> bytes | None:
         except OSError:
             continue
         for request_path in request_paths:
+            stem = _request_stem(request_path.name)
+            if stem is None or _call_identity(stem) != identity:
+                continue
             try:
                 if sha256_bytes(request_path.read_bytes()) != digest:
                     continue
@@ -2115,6 +2181,39 @@ def _reused_exchange_bytes(scratch: Path, wire: bytes) -> bytes | None:
     if newest is None:
         return None
     return newest[1]
+
+
+def _message_content_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                parts.append(str(part.get("text", "")))
+        return "".join(parts)
+    return ""
+
+
+def retry_kind(payload: dict[str, Any], attempt: int) -> str:
+    """``initial``, ``schema``, or ``check`` for one stored chat request.
+
+    Attempt 1 is the first call. A later attempt whose last user message is the
+    schema preamble is a schema retry. Any other later attempt is a pipeline
+    check retry (``continue_with_error``).
+    """
+    if attempt <= 1:
+        return "initial"
+    messages = payload.get("messages")
+    text = ""
+    if isinstance(messages, list):
+        for message in reversed(messages):
+            if isinstance(message, dict) and message.get("role") == "user":
+                text = _message_content_text(message.get("content"))
+                break
+    if text.startswith(SCHEMA_RETRY_PREAMBLE):
+        return "schema"
+    return "check"
 
 
 def _safe_name(judgment: str) -> str:
@@ -2716,6 +2815,7 @@ _SOURCE_TEXT_HEADING = "\n## Source Text\n"
 # does not end it.
 _PACKET_SECTIONS_AFTER_SOURCE = (
     "\n## Figures (mandatory inspection)",
+    "\n## Figures (not available)",
     "\n## Listed contributions (audit each one)",
     "\n## Related-Work Queries",
     "\n## Retrieved Sources",
@@ -4225,7 +4325,13 @@ def _run_judgments(
     holistic_meta: dict[str, Any] | None = None
 
     def packet_for(judgment: str) -> tuple[str | None, str]:
-        return select_packet(judgment, request.packets, request.routes, settings["packet_routes"])
+        route_id, text = select_packet(judgment, request.packets, request.routes, settings["packet_routes"])
+        if session.command:
+            from .modality import TEXT, apply_review_modality
+
+            # The stored packet stays the vision wording. Only the command user message changes.
+            text = apply_review_modality(text, TEXT)
+        return route_id, text
 
     judgments: list[str] = settings["judgments"]
     if "contributions" in judgments:
@@ -4503,6 +4609,7 @@ def _run_judgments(
                 if zh_note is not None and zh_note.get("status") != "translated"
                 else {}
             ),
+            **({} if not session.command else {"modality": "text"}),
         },
     )
 

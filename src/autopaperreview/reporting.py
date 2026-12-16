@@ -207,14 +207,27 @@ def _fusion_rank_note(meta: dict[str, object], language: str, rank_value: float,
     return f" Rank score {rank_value:.2f} on a 1–6 decision scale."
 
 
+def _modality_line(package: ReviewPackage, language: str) -> str | None:
+    """A text-only run says the score was not a figure inspection. Other runs add no line."""
+    if package.metadata.get("modality") != "text":
+        return None
+    if language == "zh-Hans":
+        return "- 审稿模态：`text`。未提供图，不要把分数读成看图结论。"
+    return "- Review modality: `text`. Figures were not shown; do not read a score as a figure inspection."
+
+
 def _rating_lines(package: ReviewPackage, language: str) -> list[str]:
     score = package.overall_score
+    modality = _modality_line(package, language)
     if (
         score is None
         or score.method != OverallScoreMethod.declared_formula
         or not score.coefficient_set
     ):
-        return [NO_OVERALL_ZH if language == "zh-Hans" else NO_OVERALL_EN]
+        lines = [NO_OVERALL_ZH if language == "zh-Hans" else NO_OVERALL_EN]
+        if modality:
+            lines.append(modality)
+        return lines
     from .rating import binding_term
 
     meta = score.metadata or {}
@@ -250,24 +263,26 @@ def _rating_lines(package: ReviewPackage, language: str) -> list[str]:
             f"- 视觉状态：{status_label}",
             f"- 信心：{meta.get('confidence')}",
         ])
-        return lines
-    lines = [
-        f"Declared rating `{score.coefficient_set}`: ICLR bin **{float(bin_value):.0f}**. "
-        f"This is not a fitted regression.{rank_note}",
-    ]
-    if show_dimensions:
+    else:
+        lines = [
+            f"Declared rating `{score.coefficient_set}`: ICLR bin **{float(bin_value):.0f}**. "
+            f"This is not a fitted regression.{rank_note}",
+        ]
+        if show_dimensions:
+            lines.extend([
+                f"- Weighted mean: {meta.get('weighted')}",
+                f"- Gate min(claims, soundness): {meta.get('gate')}",
+                f"- Raw score: {meta.get('raw')}",
+                f"- Binding: {binding}",
+            ])
         lines.extend([
-            f"- Weighted mean: {meta.get('weighted')}",
-            f"- Gate min(claims, soundness): {meta.get('gate')}",
-            f"- Raw score: {meta.get('raw')}",
-            f"- Binding: {binding}",
+            f"- Caps: {', '.join(cap_ids) if cap_ids else none}",
+            f"- Exemptions: {', '.join(exemption_ids) if exemption_ids else none}",
+            f"- Visual status: {status_label}",
+            f"- Confidence: {meta.get('confidence')}",
         ])
-    lines.extend([
-        f"- Caps: {', '.join(cap_ids) if cap_ids else none}",
-        f"- Exemptions: {', '.join(exemption_ids) if exemption_ids else none}",
-        f"- Visual status: {status_label}",
-        f"- Confidence: {meta.get('confidence')}",
-    ])
+    if modality:
+        lines.append(modality)
     return lines
 
 

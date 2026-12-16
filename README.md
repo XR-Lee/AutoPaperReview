@@ -153,6 +153,7 @@ Leave `holistic` and `rate` out of this file unless you want the [venue score](#
    - stdout is the reply. A Claude Code `--output-format json` envelope is unwrapped, and one JSON object is recovered from the text, a `json` fence, or the last balanced object. A schema retry sends the earlier reply and the error as one prompt.
    - APR cannot see where the CLI sends the manuscript. The stage needs `allow_remote = true` and `network_policy = "allow"`, and the run manifest records that the manuscript left the machine.
    - The command sends text only, so `visual_inspect` still needs an HTTP endpoint. A rerun reuses a finished judgment only when the command line is unchanged; changing a flag such as `--effort` calls the model again.
+   - A command transport replaces figure-inspection instructions in the user message it sends, and the run records `modality` `text`. The stored prompt packet, an HTTP chat transport, and `visual_inspect` keep the page-inspection wording. `python3 scripts/modality_rank_compare.py --prompt-digest` prints the two user-message digests and does not call a model.
 
 ```toml
 [stages.params]
