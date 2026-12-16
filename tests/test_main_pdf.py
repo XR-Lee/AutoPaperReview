@@ -154,6 +154,97 @@ class MainPagesTests(unittest.TestCase):
         with self.assertRaises(ManuscriptPdfError):
             read_manuscript_pdf(self.root / "paper.pdf", main_pages="1-3")
 
+    def test_margin_positions_keep_a_consecutive_body_run(self) -> None:
+        """A body column of consecutive integers is not a margin ruler."""
+        document = pymupdf.open()
+        page = document.new_page(width=612, height=792)
+        for offset in range(25):
+            y = 72 + offset * 16
+            page.insert_text((16, y), f"{offset + 1:03d}", fontsize=8)
+            page.insert_text((72, y), f"Body sentence {offset} stays.", fontsize=9)
+        for offset in range(20):
+            page.insert_text((240, 80 + offset * 14), str(300 + offset), fontsize=9)
+        document.save(str(self.root / "margin.pdf"))
+        document.close()
+        pdf = self.root / "margin.pdf"
+        result = read_manuscript_pdf(pdf)
+        tokens = result.pages[0].split()
+        self.assertNotIn("001", tokens)
+        self.assertNotIn("025", tokens)
+        self.assertIn("300", tokens)
+        self.assertIn("319", tokens)
+        self.assertEqual(result.removed_lines["line_number"], 25)
+        kept = {item["value"] for item in result.preserved_numeric_lines}
+        self.assertEqual(kept, {str(300 + offset) for offset in range(20)})
+        self.assertTrue(all(item["page"] == 1 for item in result.preserved_numeric_lines))
+        # No caption, so this does not depend on table repair.
+        self.assertNotIn("Table", result.text)
+
+    def test_fragmented_two_column_rulers_keep_table_cells(self) -> None:
+        """Short margin and gutter runs stay rulers when a figure splits them."""
+        document = pymupdf.open()
+        page = document.new_page(width=612, height=792)
+        page.insert_text((56, 36), "Synthetic two-column note", fontsize=12)
+        for index, number in enumerate(range(1, 9)):
+            y = 72 + index * 14
+            page.insert_text((18, y), f"{number:03d}", fontsize=8)
+            page.insert_text((56, y), f"Left sentence {index} stays.", fontsize=9)
+            page.insert_text((300, y), f"{200 + number:03d}", fontsize=8)
+            page.insert_text((330, y), f"Right sentence {index} stays.", fontsize=9)
+        page.draw_rect(pymupdf.Rect(56, 190, 290, 270), color=(0, 0, 0), width=0.6)
+        page.insert_text((60, 230), "Figure 1. A synthetic marker.", fontsize=9)
+        for index, number in enumerate(range(16, 25)):
+            y = 300 + index * 14
+            page.insert_text((18, y), f"{number:03d}", fontsize=8)
+            page.insert_text((56, y), f"Left sentence {index + 8} stays.", fontsize=9)
+            page.insert_text((300, y), f"{200 + number:03d}", fontsize=8)
+            page.insert_text((330, y), f"Right sentence {index + 8} stays.", fontsize=9)
+        page.insert_text((56, 460), "Table 1. Runtime and count.", fontsize=9)
+        grid = (
+            ((56, "Method"), (140, "Points"), (220, "Time")),
+            ((56, "Ours"), (140, "1269"), (220, "100")),
+            ((56, "Baseline"), (140, "2048"), (220, "350")),
+        )
+        for row, cells in enumerate(grid):
+            for x, cell in cells:
+                page.insert_text((x, 490 + row * 16), cell, fontsize=9)
+        document.save(str(self.root / "columns.pdf"))
+        document.close()
+        result = read_manuscript_pdf(self.root / "columns.pdf")
+        tokens = result.pages[0].split()
+        for number in range(1, 9):
+            self.assertNotIn(f"{number:03d}", tokens)
+        for number in range(16, 25):
+            self.assertNotIn(f"{number:03d}", tokens)
+        for number in list(range(201, 209)) + list(range(216, 225)):
+            self.assertNotIn(str(number), tokens)
+        for cell in ("1269", "100", "2048", "350", "Ours", "Baseline"):
+            self.assertIn(cell, tokens)
+        self.assertIn("Left sentence 0 stays.", result.pages[0])
+        self.assertIn("Right sentence 0 stays.", result.pages[0])
+        self.assertIn("Figure 1. A synthetic marker.", result.pages[0])
+        kept = {item["value"] for item in result.preserved_numeric_lines}
+        self.assertEqual(kept, {"1269", "100", "2048", "350"})
+
+    def test_a_five_value_margin_run_is_removed(self) -> None:
+        document = pymupdf.open()
+        page = document.new_page(width=612, height=792)
+        for index in range(5):
+            y = 80 + index * 16
+            page.insert_text((18, y), f"{index + 1:03d}", fontsize=8)
+            page.insert_text((72, y), f"Body sentence {index} stays.", fontsize=9)
+        page.insert_text((72, 200), "1269", fontsize=9)
+        page.insert_text((140, 200), "2048", fontsize=9)
+        document.save(str(self.root / "short.pdf"))
+        document.close()
+        result = read_manuscript_pdf(self.root / "short.pdf")
+        tokens = result.pages[0].split()
+        for number in range(1, 6):
+            self.assertNotIn(f"{number:03d}", tokens)
+        self.assertIn("1269", tokens)
+        self.assertIn("2048", tokens)
+        self.assertEqual(result.removed_lines["line_number"], 5)
+
     def test_a_file_that_is_not_a_pdf_is_rejected(self) -> None:
         text = self.root / "paper.pdf"
         text.write_text("plain text\n", encoding="utf-8")
@@ -181,6 +272,87 @@ class FurnitureTests(unittest.TestCase):
         cleaned, removed = strip_page_furniture(pages)
         self.assertEqual(removed, {})
         self.assertEqual(cleaned, [page.strip() for page in pages])
+
+    def test_margin_runs_keep_table_cells(self) -> None:
+        """Issue 77: a dense ruler must not delete standalone table cells."""
+
+        def page(index: int, *, table: bool = False) -> str:
+            lines = []
+            for offset in range(25):
+                lines += [f"{index * 54 + offset:03d}", f"Body sentence {offset} on page {index}."]
+            if table:
+                lines += [
+                    "Table 1. Runtime and count.",
+                    "Method",
+                    "Points",
+                    "Time (ms)",
+                    "Ours",
+                    "1269",
+                    "100",
+                    "Baseline",
+                    "2048",
+                    "350",
+                ]
+            return "\n".join(lines)
+
+        cleaned, removed = strip_page_furniture([page(index, table=(index == 1)) for index in range(4)])
+        self.assertEqual(removed, {"line_number": 100})
+        tail = cleaned[1].splitlines()[-6:]
+        self.assertEqual(tail, ["Ours", "1269", "100", "Baseline", "2048", "350"])
+        for number in ("1269", "100", "2048", "350"):
+            self.assertIn(number, cleaned[1])
+        self.assertNotIn("\n054\n", f"\n{cleaned[1]}\n")
+
+    def test_a_page_without_a_ruler_keeps_its_numbers(self) -> None:
+        def ruler(index: int) -> str:
+            numbers = [f"{index * 30 + offset:03d}" for offset in range(25)]
+            body = [f"Body sentence {offset} on page {index}." for offset in range(4)]
+            return "\n".join([*numbers[:12], *body, *numbers[12:]])
+
+        supplement = "\n".join(
+            [
+                "Supplement notes about a synthetic grid.",
+                "1269",
+                "100",
+                "2048",
+                "350",
+                "End of the supplement.",
+            ]
+        )
+        cleaned, removed = strip_page_furniture([ruler(0), ruler(1), ruler(2), supplement])
+        self.assertEqual(removed, {"line_number": 75})
+        self.assertEqual(cleaned[3].splitlines()[1:5], ["1269", "100", "2048", "350"])
+
+    def test_a_figure_gap_keeps_table_cells(self) -> None:
+        """Reading order splits one ruler into two short runs. Cells stay."""
+        lines = [f"{number:03d}" for number in range(1, 9)]
+        lines.append("Figure 1. A synthetic marker.")
+        lines.extend(f"{number:03d}" for number in range(16, 25))
+        lines.extend(["Ours", "1269", "100", "Baseline", "2048", "350"])
+        cleaned, removed = strip_page_furniture(["\n".join(lines)])
+        self.assertEqual(removed, {"line_number": 17})
+        self.assertEqual(cleaned[0].splitlines()[-6:], ["Ours", "1269", "100", "Baseline", "2048", "350"])
+
+    def test_two_short_columns_drop_without_touching_cells(self) -> None:
+        lines = []
+        for index in range(6):
+            lines += [
+                f"{index + 1:03d}",
+                f"Left sentence {index}.",
+                f"{index + 51:03d}",
+                f"Right sentence {index}.",
+            ]
+        lines += ["1269", "100", "2048", "350"]
+        cleaned, removed = strip_page_furniture(["\n".join(lines)])
+        self.assertEqual(removed, {"line_number": 12})
+        self.assertEqual(cleaned[0].splitlines()[-4:], ["1269", "100", "2048", "350"])
+
+    def test_a_short_unpadded_column_stays(self) -> None:
+        pages = ["Counts\n100\n101\n102\n103\n104\nEnd of the counts."]
+        cleaned, removed = strip_page_furniture(pages)
+        self.assertEqual(removed, {})
+        self.assertIn("100", cleaned[0])
+        self.assertIn("104", cleaned[0])
 
 
 class MainPagesSpecTests(unittest.TestCase):
@@ -217,6 +389,7 @@ class MainPdfProjectTests(unittest.TestCase):
         self.assertNotIn("bead radius", text)
         record = json.loads((project / "source_pdf.json").read_text(encoding="utf-8"))
         self.assertEqual(record["detection"], "outline")
+        self.assertEqual(record["preserved_numeric_lines"], [])
         loaded = load_config(project / "review.toml")
         self.assertEqual([route.id for route in loaded.config.routes], ["M0"])
         stage_types = {stage.type for stage in loaded.config.stages}
