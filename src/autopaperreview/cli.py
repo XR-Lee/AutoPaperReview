@@ -67,10 +67,13 @@ def run_summary(config: str | Path, *, force: bool = False, on_event=None) -> di
     except PipelineError as exc:
         summary = {"status": "failed", "failed_stage": exc.stage_id, "error": str(exc)}
         if exc.stage_id is not None:
-            summary["next"] = run_status(config)["next"]
+            status = run_status(config)
+            summary["next"] = status["next"]
+            summary["model_calls"] = status["model_calls"]
+            summary["review_checks"] = status["review_checks"]
         return summary
     status = run_status(config)
-    return {
+    summary = {
         "status": "awaiting_input" if status["awaiting"] else "success",
         "run_id": manifest.run_id,
         "project_id": manifest.project_id,
@@ -82,8 +85,13 @@ def run_summary(config: str | Path, *, force: bool = False, on_event=None) -> di
         "awaiting": status["awaiting"],
         "notices": status["notices"],
         "outputs": status["outputs"],
+        "model_calls": status["model_calls"],
+        "review_checks": status["review_checks"],
         "next": status["next"],
     }
+    if "score" in status:
+        summary["score"] = status["score"]
+    return summary
 
 
 def command_run(args: argparse.Namespace) -> int:
