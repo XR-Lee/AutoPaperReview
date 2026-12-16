@@ -523,7 +523,11 @@ class Server:
 
         loaded = self._config(arguments["config"])
         status = run_status(loaded.path, detail=True)
-        requests = [*status["awaiting"], *status["notices"]]
+        requests = [
+            item
+            for item in [*status["awaiting"], *status["notices"]]
+            if item.get("kind") != "model_retries"
+        ]
         if arguments.get("stage_id"):
             requests = [item for item in requests if item.get("stage_id") == arguments["stage_id"]]
         if arguments.get("kind"):
