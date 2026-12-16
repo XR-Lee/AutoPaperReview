@@ -24,6 +24,7 @@ from ..model_exec import (
     DEFAULT_MODEL_TIMEOUT_SECONDS,
     TEXT_JUDGMENTS,
     judgment_prompt_fingerprint,
+    packet_uses_proposal_originality,
     public_base_url,
     resolve_review_judgments,
 )
@@ -1628,6 +1629,15 @@ class ExecuteReviewParams(ParamsModel):
         return mode
 
 
+def _packets_use_proposal_originality(context: StageContext) -> bool:
+    """True when a dependency packet is the proposal input mode."""
+    for stage_id in context.stage.depends_on:
+        for path in sorted(context.dependency_dir(stage_id).glob("*.md")):
+            if packet_uses_proposal_originality(path.read_text(encoding="utf-8")):
+                return True
+    return False
+
+
 class ExecuteReviewStage(StageHandler):
     type_name = "execute_review"
     version = "1"
@@ -1699,6 +1709,7 @@ class ExecuteReviewStage(StageHandler):
             grounded_weaknesses=params.grounded_weaknesses,
             contribution_actions=params.contribution_actions,
             contribution_feedback="contributions" in active_judgments and not params.contribution_actions,
+            proposal_originality=_packets_use_proposal_originality(context),
         )
         if params.fixture_path:
             material["revision_fields_version"] = 1

@@ -56,6 +56,18 @@ PYTHONPATH=. python3 -m benchmarks.claimnov_pilot.published \
 
 `results/status.json` records that this pilot did not call the model. No APR comparison is stored in this directory.
 
-A separate local run is recorded in [issue #33](https://github.com/XR-Lee/AutoPaperReview/issues/33). On the ClaimNov later-realized 50, proposal mode with grok-4.7-build finished 50 of 50 items. Originality is clause `or-6` on 49 of 50 and `or-8` on the other one. The false-alarm rate is 0.000 at a cutoff of 4 and 0.980 [0.940, 1.000] at a cutoff of 6 (4000-draw bootstrap). `missing_closest_neighbor` is 0.000. The model chose those clauses. The paper originality bands do not separate those 50 items. That run is not in git.
+A separate local run is recorded in [issue #33](https://github.com/XR-Lee/AutoPaperReview/issues/33). On the ClaimNov later-realized 50, proposal mode with grok-4.7-build finished 50 of 50 items before `proposal_originality_bands_v1` existed. Originality on that run is clause `or-6` on 49 of 50 and `or-8` on the other one. The false-alarm rate is 0.000 at a cutoff of 4 and 0.980 [0.940, 1.000] at a cutoff of 6 (4000-draw bootstrap). `missing_closest_neighbor` is 0.000. The model chose those clauses from the paper originality bands. That run is not in git and does not measure the proposal bands.
+
+## Rerun later-realized 50
+
+Proposal packets now take originality from `src/autopaperreview/prompts/proposal_originality_bands_v1.md`. The other dimensions stay on `sar_bands_v1`. Manuscript packets still append `sar_bands_v1.md` verbatim. This rerun has not been executed. Do not set `APR_MODEL_API_KEY`. Abstracts were cut to 280 characters, with one prior-work pool per proposal. Keep outputs in a gitignored directory such as `workdir/claimnov-pilot/lr50/`.
+
+APR fills `{system_file}` and passes the conversation on stdin. `review.toml` keeps `{model}` in the command list and sets `model = "grok-4.7-build"`, with `allow_remote = true` and `network_policy = "allow"`. The filled local command is:
+
+```bash
+grok --reasoning-effort low -m grok-4.7-build --tools '' --no-memory --disable-web-search --no-subagents --max-turns 1 --permission-mode dontAsk --output-format plain --system-prompt-file '{system_file}' -p
+```
+
+`benchmarks.claimnov_pilot.grok_cli.lr50_grok_argv` returns that argv. `write_project(..., command=grok_command(), model="grok-4.7-build", use_model=False)` writes the stage. `benchmarks.claimnov_pilot.run` still exits before any model call.
 
 `run` exits 3 when `APR_MODEL_API_KEY` is unset, 4 when the secret is set but proposal text or pool abstracts are missing, and 2 when both are present. This revision does not call the model on that last path. Rebuilt disguise, hybrid, or claim-disputed text must not be paired with the published rows.

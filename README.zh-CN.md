@@ -629,7 +629,7 @@ PYTHONPATH=src python3 scripts/rank_eval.py \
 
 ### 本版本实际跑的路径
 
-随版本发布的路径是 `proposal_audit_v1`，用的是 `sar_bands_v1` 里给完整论文写的原创性分档。它不是上图背后的那个框架，也不会打出上面的 1–5 想法分。在 ClaimNov 的 later-realized 50（[issue #33](https://github.com/XR-Lee/AutoPaperReview/issues/33)）上，原创性在 50 篇里有 49 篇是条款 or-6，剩下 1 篇是 or-8。截断设在 4 时一个也抓不住（误报率 0.000）。截断设在 6 时标出 0.980 [0.940, 1.000]。这个分数分不开这批提案。试点目录里仍然没有存那次运行。见 [benchmarks/claimnov_pilot/README.md](benchmarks/claimnov_pilot/README.md) 和 [docs/metrics.md](docs/metrics.md)。
+随版本发布的路径是 `proposal_audit_v1`。提案提示词包的原创性使用 `proposal_originality_bands_v1`，其余维度仍用 `sar_bands_v1`。稿件提示词包的每个维度，包括原创性，仍用 `sar_bands_v1`。这条路径和上图背后的框架是分开的，打出的是 2/4/6/8/10 的条款号，不是上面的 1–5 想法分。在 ClaimNov 的 later-realized 50（[issue #33](https://github.com/XR-Lee/AutoPaperReview/issues/33)）上，改用提案原创性分档之前的一次 grok-4.7-build 运行里，50 篇中有 49 篇是条款 or-6，剩下 1 篇是 or-8。截断设在 4 时一个也抓不住（误报率 0.000）。截断设在 6 时标出 0.980 [0.940, 1.000]。那次运行不能衡量新的分档。重跑命令在 [benchmarks/claimnov_pilot/README.md](benchmarks/claimnov_pilot/README.md)，还没有执行。另见 [docs/metrics.md](docs/metrics.md)。
 
 ## 保密
 
@@ -658,7 +658,7 @@ CI 跑的就是 `python3 scripts/check_confidentiality.py` 这项检查。如果
 - 本版本公布的排序分是 Gate 1（grok-4.7，n=192，2026-11-25）和 Gate 2（claude-opus-5-5，n=24，2026-11-25）。Gate 1 的排序 MAE 比上一版 main 更好。Gate 1 上另外几项主要排序指标的区间都包含零。Gate 2 上每一项主要排序指标的区间都包含零。Gate 2 的录用/拒稿 AUC 在 24 篇上是 1.0000（8 篇录用、16 篇拒稿）。
 - 标签 `0.1.11`（2026-11-25）保存 Gate 1 和 Gate 2 的报告。2026-12-03 的晋升 #93 跳过了 Gate 2。这些报告不是当前 `pre-release` 的证据，也不是之后 `main` 的证据。
 - 两道门都只评一次 forecast 调用。它们不衡量七维审稿、致命标签或带批注的 PDF。`--grounded-weaknesses` 改变写出来的不足。在 Gate 1 上，它没有把 Spearman、Kendall 或 AUC 移出包含零的区间。
-- 提案图是分层队列上的样本内关联。它不是随版本发布的 `proposal_audit_v1` 路径。在 ClaimNov later-realized 50 上，原创性在 50 篇里有 49 篇塌到 or-6（[issue #33](https://github.com/XR-Lee/AutoPaperReview/issues/33)）。
+- 提案图是分层队列上的样本内关联。随版本发布的 `proposal_audit_v1` 路径是分开的。在 ClaimNov later-realized 50 上，`proposal_originality_bands_v1` 之前的一次运行里，原创性在 50 篇中有 49 篇是 or-6（[issue #33](https://github.com/XR-Lee/AutoPaperReview/issues/33)）。这次重跑还没有执行。
 - 15 篇的表来自一次只算排序分的 forecast 调用，不衡量写出来的审稿、维度分数、致命标签或带批注的 PDF。和人类评分比较的也不是决策档对应的会议评分。完整审稿比「美元 / 篇」那一列贵得多。
 - 十五篇论文、一次 Opus 超时、自助法区间大约从 0.4 到 1.0，这意味着 Spearman 差 0.02 算不上结论。
 - 用 Opus 和 Grok 时，APR 的分数都低于人类均分。
