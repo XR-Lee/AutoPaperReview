@@ -41,7 +41,7 @@ from autopaperreview.model_exec import (
 from autopaperreview.pipeline import run_pipeline
 from autopaperreview.rating import rate_venue
 from autopaperreview.reporting import render_markdown
-from autopaperreview.rubrics import FUSION_COEFFICIENT_SET
+from autopaperreview.rubrics import COEFFICIENT_SET, FUSION_COEFFICIENT_SET
 from tests.test_command_transport import CommandTransportCase
 from tests.test_model_exec import MANUSCRIPT, _chat, _contribution, _text_request
 from tests.test_rating import _all, _package
@@ -224,6 +224,23 @@ class ModalityRewriteTests(unittest.TestCase):
         self.assertIn("Figures were not shown", markdown)
         untouched = render_markdown(plain, languages=["en"])
         self.assertNotIn("Review modality", untouched)
+        scored = marked.model_copy(update={"overall_score": right})
+        scored_md = render_markdown(scored, languages=["en"])
+        self.assertIn("Review modality: `text`", scored_md)
+        self.assertIn("Rank score", scored_md)
+        self.assertNotIn("- Weighted mean:", scored_md)
+        self.assertNotIn("- Binding:", scored_md)
+        capped = rate_venue(_package("cap-modality", _all(8)), coefficient_set=COEFFICIENT_SET)
+        capped_pkg = _package("cap-modality", _all(8)).model_copy(
+            update={"overall_score": capped, "metadata": {"modality": TEXT}}
+        )
+        capped_md = render_markdown(capped_pkg, languages=["en"])
+        self.assertIn("- Binding: weighted", capped_md)
+        self.assertIn("- Raw score:", capped_md)
+        self.assertIn("Review modality: `text`", capped_md)
+        chinese = render_markdown(capped_pkg, language="zh-Hans")
+        self.assertIn("决定项：weighted", chinese)
+        self.assertIn("审稿模态：`text`", chinese)
 
 
 class TransportModalityTests(CommandTransportCase):

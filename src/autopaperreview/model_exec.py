@@ -1705,6 +1705,8 @@ class ModelSession:
         self._last_messages: list[dict[str, Any]] = []
         self._last_text = ""
         self._last_judgment = ""
+        self.forecast_feedback: dict[str, int] | None = None
+        self.zh_hans: dict[str, str] | None = None
 
     def authorize(self) -> None:
         with self._lock:
@@ -1759,6 +1761,10 @@ class ModelSession:
             "drop_counts": _drop_counts(self.rejected),
             "usage_totals": dict(self.usage_totals),
         }
+        if self.forecast_feedback:
+            metadata["forecast_feedback"] = dict(self.forecast_feedback)
+        if self.zh_hans:
+            metadata["zh_hans"] = dict(self.zh_hans)
         if self.command:
             from .command_transport import command_label
             from .modality import TEXT
@@ -2230,6 +2236,17 @@ def _localized(text: str) -> LocalizedText:
     return LocalizedText(primary=text.strip(), language="en")
 
 
+def _translation_command(value: object) -> list[str] | None:
+    if not value:
+        return None
+    from .command_transport import command_argv
+
+    try:
+        return command_argv(value)
+    except ValueError as exc:
+        raise ModelExecutionError(str(exc)) from exc
+
+
 def _settings_from_mapping(metadata: dict[str, Any]) -> dict[str, Any]:
     base_url = str(metadata.get("base_url") or "").strip()
     model = str(metadata.get("model") or "").strip()
@@ -2298,6 +2315,8 @@ def _settings_from_mapping(metadata: dict[str, Any]) -> dict[str, Any]:
         "stage_signature": str(metadata.get("stage_signature") or ""),
         "bilingual": bool(metadata.get("bilingual")),
         "reuse_prior_exchanges": bool(metadata.get("reuse_prior_exchanges", False)),
+        "translation_model": str(metadata.get("translation_model") or "").strip() or None,
+        "translation_command": _translation_command(metadata.get("translation_command")),
     }
 
 
@@ -2389,6 +2408,8 @@ _SESSION_SETTINGS_EXCLUDED = frozenset(
         "holistic_mode",
         "grounded_weaknesses",
         "contribution_actions",
+        "translation_model",
+        "translation_command",
     }
 )
 
@@ -3603,14 +3624,22 @@ def _forecast_samples(
         shown_source = shown[span[0]:span[1]] if span else ""
         if main_text["cut"] == "cap":
             shown_source = shown_source.rsplit(MAIN_TEXT_CAP_MARKER, 1)[0]
-        dropped = write_forecast_feedback(
+        feedback = write_forecast_feedback(
             session.scratch / "model" / "forecast-feedback.txt", completed, feedback_source, shown_source
         )
-        for item_id in dropped:
+        for item_id in feedback.dropped:
             session.reject(
-                "forecast", item_id, "weakness has no unique quoted passage in the shown manuscript",
+                "forecast",
+                item_id,
+                "quoted weakness did not resolve to a passage in the shown manuscript",
                 category="forecast_weakness_excerpt",
             )
+        session.forecast_feedback = {
+            "located": feedback.located,
+            "quoted": feedback.quoted,
+            "diagnosis_only": feedback.diagnosis_only,
+            "dropped": len(feedback.dropped),
+        }
     rating_values = [float(item["decision"]) for item in panel_values]
     forecast_values = [float(item["forecast_mean"]) for item in panel_values]
     vote_values = [float(item["vote_mean"]) for item in panel_values]
@@ -3900,6 +3929,98 @@ def _zh_user_content(
         "Keep every id and dimension name. Return one JSON object.\n"
         + json.dumps(payload, ensure_ascii=False)
     )
+
+
+def _translation_payload_empty(
+    issues: list[ReviewIssue],
+    claims: list[LedgerClaim],
+    scores: list[DimensionScore],
+) -> bool:
+    return not issues and not claims and not scores
+
+
+def _retire_translation_responses(session: ModelSession) -> None:
+    """Keep a failed translation reply, but do not replay it on the next run."""
+    directory = session.scratch / "model"
+    if not directory.is_dir():
+        return
+    renamed: dict[str, str] = {}
+    for path in sorted(directory.glob("zh-Hans*.response.json")):
+        target = path.with_name(path.name.removesuffix(".json") + ".rejected.json")
+        path.replace(target)
+        renamed[f"model/{path.name}"] = f"model/{target.name}"
+    if not renamed:
+        return
+    with session._lock:
+        for row in session.exchanges:
+            updated = renamed.get(str(row.get("response_path") or ""))
+            if updated:
+                row["response_path"] = updated
+
+
+def _merge_translation_session(session: ModelSession, translator: ModelSession) -> None:
+    if translator is session:
+        return
+    with session._lock:
+        session.exchanges.extend(translator.exchanges)
+        session.rejected.extend(translator.rejected)
+        for key, value in translator.usage_totals.items():
+            session.usage_totals[key] = session.usage_totals.get(key, 0) + value
+
+
+def _translator_session(session: ModelSession, settings: dict[str, Any]) -> ModelSession:
+    """The review session, or a separate one when translation names its own model or command."""
+    model = str(settings.get("translation_model") or session.model_name)
+    command = settings.get("translation_command") or session.command
+    same_command = list(command or []) == list(session.command or [])
+    if model == session.model_name and same_command:
+        return session
+    # An HTTP transport accepts another model name. A command transport closed over
+    # the review model, so a different model or command builds a new transport.
+    reuse_transport = same_command and not command
+    return ModelSession(
+        base_url=session.base_url,
+        model=model,
+        api_key_env=session.api_key_env,
+        allow_remote=session.allow_remote,
+        network_policy=session.network_policy,
+        timeout_seconds=session.timeout_seconds,
+        temperature=session.temperature,
+        json_object=session.json_object,
+        scratch=session.scratch,
+        stage_signature=session.stage_signature,
+        transport=session._transport if reuse_transport else None,
+        reuse_prior_exchanges=session.reuse_prior_exchanges,
+        command=list(command) if command else None,
+    )
+
+
+def _translate_best_effort(
+    session: ModelSession,
+    issues: list[ReviewIssue],
+    claims: list[LedgerClaim],
+    scores: list[DimensionScore],
+    settings: dict[str, Any],
+) -> tuple[list[ReviewIssue], list[LedgerClaim], list[DimensionScore], dict[str, str]]:
+    """Translate when there is text to translate. A failure keeps the English records."""
+    if _translation_payload_empty(issues, claims, scores):
+        return issues, claims, scores, {"status": "skipped", "reason": "empty"}
+    translator = _translator_session(session, settings)
+    try:
+        translated = _apply_zh_hans(translator, issues, claims, scores)
+    except (ModelExecutionError, PermissionError, OSError) as exc:
+        _retire_translation_responses(translator)
+        _merge_translation_session(session, translator)
+        reason = str(exc).splitlines()[0][:300]
+        session.reject(
+            "zh-Hans",
+            "translation",
+            reason,
+            category="zh_hans_translation",
+        )
+        return issues, claims, scores, {"status": "failed", "reason": reason}
+    _merge_translation_session(session, translator)
+    return (*translated, {"status": "translated"})
 
 
 def _apply_zh_hans(
@@ -4437,8 +4558,12 @@ def _run_judgments(
             feedback_source=request.source_text if settings["grounded_weaknesses"] else None,
         )
 
+    zh_note: dict[str, str] | None = None
     if settings["bilingual"]:
-        issues, claims, scores = _apply_zh_hans(session, issues, claims, scores)
+        issues, claims, scores, zh_note = _translate_best_effort(
+            session, issues, claims, scores, settings
+        )
+        session.zh_hans = zh_note
 
     source = SourceRecord(
         id="S1",
@@ -4479,6 +4604,11 @@ def _run_judgments(
             "egress": session.egress,
             "manuscript_left_machine": session.manuscript_left_machine,
             **({} if holistic_meta is None else {"holistic_rating": holistic_meta}),
+            **(
+                {"zh_hans": zh_note}
+                if zh_note is not None and zh_note.get("status") != "translated"
+                else {}
+            ),
             **({} if not session.command else {"modality": "text"}),
         },
     )

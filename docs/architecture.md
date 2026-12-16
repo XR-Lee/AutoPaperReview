@@ -144,12 +144,12 @@ The adapter reads the `prompt_packet` files already produced for the run. It cal
 | `ledger` | At least one ledger claim, plus agenda questions | Same excerpt rule. An agenda item that cites a rejected claim is rejected. An empty ledger list is a schema failure. |
 | `dimensions` | All seven SAR dimensions, each with a `sar_bands_v1` clause id and an excerpt | The numeric score is the clause. If any excerpt does not resolve, the stage retries once with that unresolved-anchor error. If any of the seven is still missing, `execute_review` fails. |
 | `fatal` | `fatal_class` for issue ids the pipeline assigned (`I-<contribution id>`) | An unknown issue id is rejected. `rate` applies the cap. |
-| `zh-Hans` | Simplified Chinese for the accepted issue, ledger, and dimension fields | Optional. Set `bilingual = true`. The same schema retry and stored hashes apply. Strings must contain Chinese characters and match the accepted ids. |
+| `zh-Hans` | Simplified Chinese for the accepted issue, ledger, and dimension fields | Optional. Set `bilingual = true`. The same schema retry and stored hashes apply. Strings must contain Chinese characters and match the accepted ids. An empty payload is skipped. A failed pass keeps the English records, and the next run retries translation only. `translation_model` or `translation_command` can name that pass. |
 | visual page | `VisualFinding` records, with the page image attached for a multimodal model | The page-image hash and bbox must match the rendered PNG. A caption restatement fails validation. |
 
 `OpenAICompatibleVisionInspector` is the visual path. It uses the same client from `visual_inspect`, after `render_pages`, and reads the visual route's prompt packet.
 
-Invalid JSON or a schema mismatch is retried once. The retry appends the validation error. A second failure fails the stage. An empty contribution list or an empty ledger list is that kind of schema failure. The adapter does not substitute deterministic output.
+Invalid JSON or a schema mismatch is retried once. The retry appends the validation error. A second failure fails the stage, except a `zh-Hans` pass, which keeps the English review and is retried on the next run. An empty contribution list or an empty ledger list is that kind of schema failure. The adapter does not substitute deterministic output.
 
 Connection errors, timeouts, HTTP 429, and HTTP 5xx are retried up to two times (three attempts) with a 0.5s then 1s backoff. Any other HTTP 4xx fails on the first response. Transport retries do not consume the schema retry. Each transport try is stored with its own SHA-256.
 

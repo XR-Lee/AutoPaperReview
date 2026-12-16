@@ -282,6 +282,8 @@ def _write_project(
     holistic_samples: int | None = None,
     holistic_mode: str | None = None,
     manuscript: str = MANUSCRIPT,
+    translation_model: str | None = None,
+    translation_command: list[str] | None = None,
 ) -> Path:
     (workspace / "manuscript.txt").write_text(manuscript, encoding="utf-8")
     prompts = workspace / "prompts"
@@ -294,6 +296,11 @@ def _write_project(
     route_table = "\n".join(f'{name} = "{route}"' for name, route in routes.items())
     judgment_list = ", ".join(f'"{item}"' for item in judgments)
     bilingual_line = "bilingual = true\n" if bilingual else ""
+    translation_model_line = f'translation_model = "{translation_model}"\n' if translation_model else ""
+    translation_command_line = ""
+    if translation_command:
+        rendered = ", ".join(json.dumps(item) for item in translation_command)
+        translation_command_line = f"translation_command = [{rendered}]\n"
     cheap_line = "cheap = true\n" if cheap else ""
     samples_line = f"holistic_samples = {holistic_samples}\n" if holistic_samples is not None else ""
     mode_line = f'holistic_mode = "{holistic_mode}"\n' if holistic_mode is not None else ""
@@ -352,7 +359,7 @@ requires_network = {"true" if requires_network else "false"}
 network_scope = "fulltext"
 judgments = [{judgment_list}]
 timeout_seconds = 10
-{bilingual_line}{cheap_line}{samples_line}{mode_line}
+{bilingual_line}{translation_model_line}{translation_command_line}{cheap_line}{samples_line}{mode_line}
 [stages.params.packet_routes]
 {route_table}
 {report}
@@ -1377,6 +1384,8 @@ class BilingualJudgmentTests(unittest.TestCase):
 
             package = ReviewPackage.model_validate_json(package_path.read_text(encoding="utf-8"))
             self.assertEqual(package_bilingual_gaps(package, ["en", "zh-Hans"]), [])
+            self.assertNotIn("zh_hans", package.metadata)
+            self.assertEqual(review.metadata["zh_hans"]["status"], "translated")
             self.assertIn("计数规则", package.issues[0].title.get("zh-Hans") or "")
             report = (workspace / ".runs" / manifest.run_id / "stages" / "report" / "review_report.md").read_text(
                 encoding="utf-8"
@@ -1389,27 +1398,181 @@ class BilingualJudgmentTests(unittest.TestCase):
             self.assertEqual(second.stage("review").signature, review.signature)
             self.assertEqual(len(server.bodies), calls)
 
-    def test_zh_hans_schema_failure_retries_once(self) -> None:
+    def test_zh_hans_schema_failure_keeps_english_and_retries_translation_only(self) -> None:
         def reply(payload: dict[str, Any], attempt: int) -> bytes:
-            del attempt
             if _judgment_name(payload) == "zh-Hans":
-                return _chat('{"issues":[],"ledger":[],"dimensions":[]}')
-            return _chat(_contribution())
+                if server.counts["zh-Hans"] <= 2:
+                    return _chat('{"issues":[],"ledger":[],"dimensions":[]}')
+                return _chat(_zh_hans())
+            return _closed_loop_reply(payload, attempt)
 
         with ChatServer(reply) as server, tempfile_dir() as workspace:
             config = _write_project(
                 workspace,
                 base_url=server.base_url,
-                judgments=["contributions"],
+                judgments=["contributions", "ledger", "dimensions", "fatal"],
                 bilingual=True,
+                with_report=True,
             )
-            with self.assertRaises(PipelineError) as caught:
-                run_pipeline(config)
-            self.assertIn("after one retry", str(caught.exception))
+            manifest = run_pipeline(config)
             self.assertEqual(server.counts["contributions"], 1)
+            self.assertEqual(server.counts["fatal-verify"], 1)
             self.assertEqual(server.counts["zh-Hans"], 2)
             self.assertIn("Validation failed", server.bodies[-1].decode("utf-8"))
             self.assertIn("I-C1", server.bodies[-1].decode("utf-8"))
+            review = manifest.stage("review")
+            assert review is not None
+            self.assertEqual(review.status.value, "success")
+            self.assertEqual(review.metadata["drop_counts"]["zh_hans_translation"], 1)
+            self.assertEqual(review.metadata["zh_hans"]["status"], "failed")
+            stage_dir = workspace / ".runs" / manifest.run_id / "stages" / "review"
+            package = json.loads((stage_dir / "package.json").read_text(encoding="utf-8"))
+            self.assertNotIn("zh-Hans", package["issues"][0]["title"].get("translations") or {})
+            self.assertTrue(package["issues"][0]["title"]["primary"])
+            self.assertEqual(list(stage_dir.glob("model/zh-Hans*.response.json")), [])
+            self.assertGreaterEqual(len(list(stage_dir.glob("model/zh-Hans*.response.rejected.json"))), 1)
+            report = (workspace / ".runs" / manifest.run_id / "stages" / "report" / "review_report.md").read_text(
+                encoding="utf-8"
+            )
+            summary = json.loads(
+                (workspace / ".runs" / manifest.run_id / "stages" / "report" / "summary.json").read_text(encoding="utf-8")
+            )
+            self.assertIn("zh-Hans translation failed", report)
+            self.assertNotIn("计数规则", report)
+            self.assertEqual(summary["languages"], ["en"])
+            self.assertEqual(summary["zh_hans"]["status"], "failed")
+            from autopaperreview.handoff import run_status
+
+            status = run_status(config)
+            review_entry = next(item for item in status["stages"] if item["id"] == "review")
+            report_entry = next(item for item in status["stages"] if item["id"] == "report")
+            self.assertEqual(review_entry["drop_counts"]["zh_hans_translation"], 1)
+            self.assertEqual(review_entry["zh_hans"]["status"], "failed")
+            self.assertEqual(report_entry["zh_hans"]["status"], "failed")
+            self.assertGreater(review_entry["model_calls"]["fresh"], 0)
+            self.assertIn("reused", review_entry["model_calls"])
+            self.assertEqual(
+                status["model_calls"]["fresh"],
+                sum(item.get("model_calls", {}).get("fresh", 0) for item in status["stages"]),
+            )
+            english_title = package["issues"][0]["title"]["primary"]
+            second = run_pipeline(config)
+            self.assertEqual(server.counts["contributions"], 1)
+            self.assertEqual(server.counts["fatal-verify"], 1)
+            self.assertEqual(server.counts["zh-Hans"], 3)
+            self.assertFalse(second.stage("review").metadata.get("cache_hit"))
+            second_dir = workspace / ".runs" / second.run_id / "stages" / "review"
+            translated = json.loads((second_dir / "package.json").read_text(encoding="utf-8"))
+            self.assertEqual(translated["issues"][0]["title"]["primary"], english_title)
+            self.assertIn("计数规则", translated["issues"][0]["title"]["translations"]["zh-Hans"])
+            second_report = (
+                workspace / ".runs" / second.run_id / "stages" / "report" / "review_report.md"
+            ).read_text(encoding="utf-8")
+            self.assertIn("计数规则", second_report)
+            self.assertNotIn("zh-Hans translation failed", second_report)
+
+    def test_empty_bilingual_forecast_skips_translation_and_keeps_the_rank(self) -> None:
+        def reply(payload: dict[str, Any], attempt: int) -> bytes:
+            del attempt
+            self.assertEqual(_judgment_name(payload), "forecast")
+            return _chat(
+                _forecast_content(
+                    ratings=(5, 6, 3),
+                    probabilities=(
+                        [0, 0.1, 0.5, 0.3, 0.1, 0],
+                        {"1": 0, "3": 0, "5": 0.4, "6": 1.0, "8": 0.6, "10": 0},
+                        [0.1, 0.6, 0.3, 0, 0, 0],
+                    ),
+                    predicted_mean=5.2,
+                    rating=3,
+                )
+            )
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            config = _write_project(
+                workspace,
+                base_url=server.base_url,
+                judgments=["contributions", "ledger", "dimensions", "fatal", "holistic"],
+                cheap=True,
+                bilingual=True,
+                manuscript=LONG_MANUSCRIPT,
+            )
+            manifest = run_pipeline(config)
+            self.assertEqual(server.counts, {"forecast": 1})
+            review = manifest.stage("review")
+            assert review is not None
+            self.assertEqual(review.metadata["zh_hans"]["status"], "skipped")
+            self.assertEqual(review.metadata["zh_hans"]["reason"], "empty")
+            package = json.loads(
+                (workspace / ".runs" / manifest.run_id / "stages" / "review" / "package.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertAlmostEqual(package["metadata"]["holistic_rating"]["forecast_mean"], 5.0667)
+            self.assertEqual(package["metadata"]["zh_hans"]["status"], "skipped")
+            second = run_pipeline(config)
+            self.assertTrue(second.stage("review").metadata["cache_hit"])
+            self.assertEqual(server.counts, {"forecast": 1})
+
+    def test_translation_model_is_used_only_for_zh_hans(self) -> None:
+        def reply(payload: dict[str, Any], attempt: int) -> bytes:
+            name = _judgment_name(payload)
+            if name == "zh-Hans":
+                self.assertEqual(payload["model"], "synthetic-translator")
+                return _chat(_zh_hans())
+            self.assertEqual(payload["model"], "synthetic-reviewer")
+            return _closed_loop_reply(payload, attempt)
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            config = _write_project(
+                workspace,
+                base_url=server.base_url,
+                judgments=["contributions", "ledger", "dimensions", "fatal"],
+                bilingual=True,
+                translation_model="synthetic-translator",
+            )
+            manifest = run_pipeline(config)
+            self.assertEqual(server.counts["zh-Hans"], 1)
+            self.assertEqual(server.counts["contributions"], 1)
+            review = manifest.stage("review")
+            assert review is not None
+            self.assertEqual(review.metadata["zh_hans"]["status"], "translated")
+            package = json.loads(
+                (workspace / ".runs" / manifest.run_id / "stages" / "review" / "package.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertIn("计数规则", package["issues"][0]["title"]["translations"]["zh-Hans"])
+
+    def test_translation_command_does_not_call_the_review_endpoint(self) -> None:
+        import sys
+
+        def reply(payload: dict[str, Any], attempt: int) -> bytes:
+            name = _judgment_name(payload)
+            self.assertNotEqual(name, "zh-Hans")
+            return _closed_loop_reply(payload, attempt)
+
+        with ChatServer(reply) as server, tempfile_dir() as workspace:
+            script = workspace / "translate_once.py"
+            script.write_text("print(" + repr(_zh_hans()) + ")\n", encoding="utf-8")
+            config = _write_project(
+                workspace,
+                base_url=server.base_url,
+                judgments=["contributions", "ledger", "dimensions", "fatal"],
+                bilingual=True,
+                allow_remote=True,
+                network_policy="allow",
+                translation_command=[sys.executable, str(script)],
+            )
+            manifest = run_pipeline(config)
+            self.assertNotIn("zh-Hans", server.counts)
+            self.assertEqual(server.counts["contributions"], 1)
+            package = json.loads(
+                (workspace / ".runs" / manifest.run_id / "stages" / "review" / "package.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertIn("计数规则", package["issues"][0]["title"]["translations"]["zh-Hans"])
 
     def test_replacing_the_api_key_does_not_rerun_the_stage(self) -> None:
         with ChatServer(_closed_loop_reply) as server, tempfile_dir() as workspace:

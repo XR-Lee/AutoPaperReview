@@ -18,7 +18,7 @@ from .models import (
     SarDimension,
 )
 from .readability import issue_blocking
-from .rubrics import COEFFICIENT_SET, ICLR_BINS, clause_dimension, clause_score
+from .rubrics import COEFFICIENT_SET, FUSION_COEFFICIENT_SET, ICLR_BINS, clause_dimension, clause_score
 
 WEIGHTS: dict[SarDimension, float] = {
     SarDimension.experimental_soundness: 0.30,
@@ -56,6 +56,48 @@ CLASS_CEILING: dict[FatalClass, dict[SarDimension, float]] = {
     FatalClass.unsupported_claim: {SarDimension.claims_supported: 4.0},
     FatalClass.format_desk_reject: {},
 }
+
+
+def binding_term(metadata: dict[str, Any] | None) -> str | None:
+    """Which declared term equals the capped score: ``weighted``, ``gate``, or ``cap``.
+
+    The capped score is ``min(weighted mean, gate + 1, active venue cap)``.
+    When two terms land on that value, a cap outranks the gate, and the gate
+    outranks the weighted mean: a ceiling is what holds a plateau. Packages
+    with no dimension bands have no binding term. This does not change the score.
+    """
+    if not metadata:
+        return None
+    bands = metadata.get("bands_after_ceiling") or {}
+    if not isinstance(bands, dict) or not bands:
+        return None
+    try:
+        weighted = float(metadata.get("weighted"))
+        gate = float(metadata.get("gate"))
+        capped = float(metadata.get("capped"))
+    except (TypeError, ValueError):
+        return None
+    # priority: cap, then gate, then weighted
+    terms: list[tuple[str, float, int]] = [
+        ("weighted", weighted, 2),
+        ("gate", gate + 1.0, 1),
+    ]
+    caps = metadata.get("caps") or []
+    active: list[float] = []
+    if isinstance(caps, list):
+        for item in caps:
+            if not isinstance(item, dict) or "cap" not in item:
+                continue
+            try:
+                active.append(float(item["cap"]))
+            except (TypeError, ValueError):
+                continue
+    if active:
+        terms.append(("cap", min(active), 0))
+    matching = [item for item in terms if abs(item[1] - capped) <= 1e-6]
+    if not matching:
+        matching = terms
+    return min(matching, key=lambda item: (abs(item[1] - capped), item[2]))[0]
 
 
 def snap_down(value: float) -> int:
@@ -964,14 +1006,34 @@ def _same_declared_score(left: OverallScore, right: OverallScore) -> bool:
     )
 
 
+def _stored_rank(score: OverallScore) -> float:
+    raw = score.metadata.get("rank_score", score.value)
+    return float(raw)
+
+
+def _calibration_value(score: OverallScore) -> int:
+    """Venue bin used in a calibration pair. Fusion ranks are not venue bins."""
+    if score.coefficient_set == FUSION_COEFFICIENT_SET:
+        return int(score.metadata.get("venue_bin", score.value))
+    return int(score.value)
+
+
 def _score_for_calibration(package: ReviewPackage) -> OverallScore:
     """Reuse a stored declared score unless a closed issue would have changed it.
 
     Packages with no rejected or superseded issue keep the previous reuse path.
     A closed issue stays on the record, but an old cap or penalty computed while
-    it was open is not the sort key.
+    it was open is not the sort key. An ``apr-fusion-v1`` package keeps its
+    stored rank. Re-rating it would ask for dimension bands the forecast does
+    not have, and would replace the rank the package already stored.
     """
     existing = package.overall_score
+    if (
+        existing is not None
+        and existing.method == OverallScoreMethod.declared_formula
+        and existing.coefficient_set == FUSION_COEFFICIENT_SET
+    ):
+        return existing
     reusable = (
         existing is not None
         and existing.method == OverallScoreMethod.declared_formula
@@ -1000,13 +1062,22 @@ def calibrate_packages(packages: list[ReviewPackage], ties: list[TieNote] | None
         else:
             current = package.model_copy(update={"overall_score": scored})
         rows.append((current, scored))
-    rows.sort(
-        key=lambda item: (
-            -float(item[1].value),
-            -float(item[1].metadata.get("weighted") or 0.0),
-            item[0].project_id,
+    coefficient_sets = {item[1].coefficient_set for item in rows}
+    if len(coefficient_sets) != 1:
+        names = ", ".join(sorted(str(item) for item in coefficient_sets))
+        raise ValueError(f"batch calibration requires one coefficient set; got {names}")
+    coefficient_set = next(iter(coefficient_sets)) or COEFFICIENT_SET
+    fusion = coefficient_set == FUSION_COEFFICIENT_SET
+    if fusion:
+        rows.sort(key=lambda item: (-_stored_rank(item[1]), item[0].project_id))
+    else:
+        rows.sort(
+            key=lambda item: (
+                -float(item[1].value),
+                -float(item[1].metadata.get("weighted") or 0.0),
+                item[0].project_id,
+            )
         )
-    )
     order = [item[0].project_id for item in rows]
     if len(order) != len(set(order)):
         raise ValueError("batch calibration requires unique project ids")
@@ -1023,38 +1094,58 @@ def calibrate_packages(packages: list[ReviewPackage], ties: list[TieNote] | None
         left_cap = effective_venue_cap(active_caps(left_package))
         right_cap = effective_venue_cap(active_caps(right_package))
         gap = "cap_differs" if left_cap != right_cap else "same_cap"
+        left_value = _calibration_value(left_score)
+        right_value = _calibration_value(right_score)
         same = None
         axis = None
-        if gap == "cap_differs" and int(left_score.value) == int(right_score.value):
-            raise ValueError(
-                "different active caps for "
-                f"{left_package.project_id} and {right_package.project_id} "
-                "cannot share a venue bin"
-            )
-        if int(left_score.value) == int(right_score.value):
+        if fusion:
+            tied = _stored_rank(left_score) == _stored_rank(right_score)
+            if gap == "cap_differs" and left_value == right_value:
+                # A venue cap is not applied to a stored fusion rank. PairRecord
+                # forbids cap_differs on one venue bin, so the shared bin is recorded
+                # as same_cap and the order stays the stored rank.
+                gap = "same_cap"
+        else:
+            tied = left_value == right_value
+            if gap == "cap_differs" and left_value == right_value:
+                raise ValueError(
+                    "different active caps for "
+                    f"{left_package.project_id} and {right_package.project_id} "
+                    "cannot share a venue bin"
+                )
+        if tied:
             note = note_for(left_package.project_id, right_package.project_id)
             if note is None or not str(note.same_bin_justified).strip():
+                kind = "stored rank" if fusion else "venue bin"
                 raise ValueError(
-                    "same venue bin for "
+                    f"same {kind} for "
                     f"{left_package.project_id} and {right_package.project_id} "
                     "requires same_bin_justified"
                 )
             same = str(note.same_bin_justified).strip()
             axis = note.axis
+        elif fusion and left_value == right_value:
+            same = "Stored ranks differ, so the order follows rank_score."
+            axis = "stored_rank"
         pairs.append(
             PairRecord(
                 left_project_id=left_package.project_id,
                 right_project_id=right_package.project_id,
-                left_value=int(left_score.value),
-                right_value=int(right_score.value),
+                left_value=left_value,
+                right_value=right_value,
                 decision_gap=gap,  # type: ignore[arg-type]
                 same_bin_justified=same,
                 axis=axis,
             )
         )
+    batch_metadata: dict[str, Any] = {"rule": coefficient_set}
+    if fusion:
+        batch_metadata["rank_scores"] = {
+            package.project_id: _stored_rank(score) for package, score in rows
+        }
     return BatchCalibration(
-        coefficient_set=COEFFICIENT_SET,
+        coefficient_set=coefficient_set,
         order=order,
         pairs=pairs,
-        metadata={"rule": COEFFICIENT_SET},
+        metadata=batch_metadata,
     )

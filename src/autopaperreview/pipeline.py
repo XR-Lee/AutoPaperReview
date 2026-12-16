@@ -213,6 +213,16 @@ def _stage_signature(
     return hash_json(payload)
 
 
+def _retry_failed_translation(record: StageRecord) -> bool:
+    """A saved English review whose zh-Hans pass failed is run again.
+
+    The stage signature stays the same, so a cache hit would otherwise keep the
+    failed translation forever. English chat replies are still reused.
+    """
+    note = record.metadata.get("zh_hans")
+    return isinstance(note, dict) and note.get("status") == "failed"
+
+
 def _cached_outputs_valid(record: StageRecord, *, loaded: LoadedConfig, run_dir: Path) -> bool:
     if not record.outputs:
         return False
@@ -515,6 +525,7 @@ def _run_locked(
             and previous.status in {StageStatus.success, StageStatus.skipped}
             and previous.signature == signature
             and _cached_outputs_valid(previous, loaded=loaded, run_dir=run_dir)
+            and not _retry_failed_translation(previous)
         ):
             cached = previous.model_copy(deep=True)
             cached.status = StageStatus.skipped

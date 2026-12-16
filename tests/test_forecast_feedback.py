@@ -7,7 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from autopaperreview.cli import build_parser
-from autopaperreview.forecast_feedback import GROUNDED_WEAKNESSES, locate_weakness, write_forecast_feedback
+from autopaperreview.forecast_feedback import (
+    GROUNDED_WEAKNESSES,
+    ForecastFeedbackReport,
+    locate_weakness,
+    write_forecast_feedback,
+)
 from autopaperreview.model_exec import ForecastJudgment, OpenAICompatibleAdapter
 from autopaperreview.public_calibration import MODEL_ADAPTER
 from tests.test_model_exec import _chat, _forecast_content
@@ -23,9 +28,13 @@ class ForecastFeedbackTests(unittest.TestCase):
         text, start, end = located
         self.assertEqual(text, comment)
         self.assertEqual(source[start:end], "18 clay markers are\ncounted")
-        for excerpt in ("8 clay markers", "17 clay markers", "Setup.", "Appendix omitted.", " ", "are ... counted"):
+        for excerpt in ("8 clay markers", "17 clay markers", "Appendix omitted.", " ", "are ... counted"):
             with self.subTest(excerpt=excerpt):
                 self.assertIsNone(locate_weakness(f"{comment} <quote>{excerpt}</quote>", source, shown))
+        repeated = locate_weakness(f"{comment} <quote>Setup.</quote>", source, shown)
+        self.assertIsNotNone(repeated)
+        assert repeated is not None
+        self.assertEqual(repeated[1], 0)
         self.assertIsNone(locate_weakness(comment, source, shown))
 
     def test_a_truncated_numeric_affix_is_not_a_located_quote(self):
@@ -82,17 +91,73 @@ class ForecastFeedbackTests(unittest.TestCase):
         panel = ForecastJudgment.model_validate(payload)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "forecast-feedback.txt"
-            dropped = write_forecast_feedback(path, [panel], source, shown)
+            report = write_forecast_feedback(path, [panel], source, shown)
             text = path.read_text(encoding="utf-8")
+        self.assertIsInstance(report, ForecastFeedbackReport)
         self.assertIn("The count is not defined.", text)
         self.assertIn("The batch is a single tray.", text)
         self.assertIn("Name the counting rule.", text)
         self.assertIn("18 clay markers are counted", text)
         self.assertNotIn("a second tray is red", text)
-        self.assertEqual(dropped, ["P1-R2-W1"])
-        self.assertIn("Located 1 of 4 submitted comments in the manuscript.", text)
+        self.assertEqual(report.dropped, ["P1-R2-W1"])
+        self.assertEqual(report.located, 1)
+        self.assertEqual(report.quoted, 2)
+        self.assertEqual(report.diagnosis_only, 2)
+        self.assertIn("Located 1 of 2 quoted weaknesses (2 diagnosis-only).", text)
+        self.assertIn("Dropped 1 quoted weakness.", text)
         self.assertIn("last weakness only", GROUNDED_WEAKNESSES)
         self.assertNotIn("End the same string with <quote>one short distinctive passage copied exactly from the manuscript</quote> so the author", GROUNDED_WEAKNESSES)
+
+    def test_repeated_and_folded_quotes_resolve_to_the_shown_span(self):
+        comment = "Name the tray."
+        sentence = "The tray holds tokens."
+        manuscript = f"{sentence}\nMiddle sentence stays.\n{sentence}\n"
+        shown = manuscript[manuscript.index("Middle"):]
+        located = locate_weakness(f"{comment} <quote>{sentence}</quote>", manuscript, shown)
+        self.assertIsNotNone(located)
+        assert located is not None
+        _text, start, end = located
+        self.assertEqual(manuscript[start:end], sentence)
+        self.assertGreater(start, 0)
+        self.assertIsNone(
+            locate_weakness(f"{comment} <quote>Hidden sentence stays back.</quote>", manuscript, shown)
+        )
+        folded = locate_weakness(
+            f"{comment} <quote>the tray holds tokens.</quote>",
+            manuscript,
+            manuscript,
+        )
+        self.assertIsNotNone(folded)
+        assert folded is not None
+        self.assertEqual(manuscript[folded[1]:folded[2]], sentence)
+        hyphenated = "We count-\ned the tokens in the tray."
+        joined = locate_weakness(f"{comment} <quote>We counted the tokens in the tray.</quote>", hyphenated, hyphenated)
+        self.assertIsNotNone(joined)
+        assert joined is not None
+        self.assertIn("count-\ned", hyphenated[joined[1]:joined[2]])
+        ligature = "The of\ufb01ce tray is full."
+        office = locate_weakness(f"{comment} <quote>The office tray is full.</quote>", ligature, ligature)
+        self.assertIsNotNone(office)
+        assert office is not None
+        self.assertIn("of\ufb01ce", ligature[office[1]:office[2]])
+        curly = "The \u201ctray\u201d is full."
+        straight = locate_weakness(f'{comment} <quote>The "tray" is full.</quote>', curly, curly)
+        self.assertIsNotNone(straight)
+        dashed = "A well\u2013known tray."
+        ascii_dash = locate_weakness(f"{comment} <quote>A well-known tray.</quote>", dashed, dashed)
+        self.assertIsNotNone(ascii_dash)
+        paged = "Before.\n[Page 1]\nThe tray holds tokens across\n[Page 2]\nthe page break.\n"
+        crossed = locate_weakness(
+            f"{comment} <quote>The tray holds tokens across the page break.</quote>",
+            paged,
+            paged,
+        )
+        self.assertIsNotNone(crossed)
+        assert crossed is not None
+        self.assertIn("[Page 2]", paged[crossed[1]:crossed[2]])
+        numbered = "The value is 18\n[Page 2]\nunits in the tray."
+        kept = locate_weakness(f"{comment} <quote>The value is 18 units in the tray.</quote>", numbered, numbered)
+        self.assertIsNotNone(kept)
 
     def test_cli_publishes_located_comments_in_one_call_and_keeps_text_out_of_scores(self):
         calls = []
@@ -167,7 +232,22 @@ class ForecastFeedbackTests(unittest.TestCase):
             self.assertIn("line 2", feedback)
             self.assertNotIn(unlocated, feedback)
             self.assertNotIn(marker_only, feedback)
-            self.assertIn("Located 1 of 3", feedback)
+            self.assertIn("Located 1 of 3 quoted weaknesses (0 diagnosis-only).", feedback)
+            self.assertIn("Dropped 2 quoted weaknesses.", feedback)
+            [manifest_path] = project.glob(".runs/*/run_manifest.json")
+            manifest_body = json.loads(manifest_path.read_text(encoding="utf-8"))
+            roles = [
+                item["role"]
+                for stage in manifest_body["stages"]
+                for item in stage.get("outputs") or []
+                if str(item.get("path", "")).endswith("forecast-feedback.txt")
+            ]
+            self.assertEqual(roles, ["review.forecast_feedback"])
+            review_stage = next(stage for stage in manifest_body["stages"] if stage["id"] == "review")
+            self.assertEqual(
+                review_stage["metadata"]["forecast_feedback"],
+                {"located": 1, "quoted": 3, "diagnosis_only": 0, "dropped": 2},
+            )
             serialized = (project / "our_score.json").read_text(encoding="utf-8")
             self.assertNotIn(valid, serialized)
             self.assertNotIn(excerpt, serialized)
