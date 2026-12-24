@@ -20,6 +20,21 @@ VIEW_FIELDS = (
     "system_prompt",
 )
 
+_SHA256_HEX = 64
+
+
+def _request_sha(record: dict[str, Any] | None) -> str | None:
+    """Full-request digest when the cache stored one. Older caches omit it."""
+    if not isinstance(record, dict):
+        return None
+    digest = record.get("request_sha256")
+    if not isinstance(digest, str) or len(digest) != _SHA256_HEX:
+        return None
+    lowered = digest.lower()
+    if any(char not in "0123456789abcdef" for char in lowered):
+        return None
+    return lowered
+
 
 def text_record(text: str) -> dict[str, Any]:
     """SHA-256 and character count of one string. The string is not stored."""
@@ -50,32 +65,55 @@ def same_input_comparison(
     and those digests are identical. A missing view or a one-character body
     change fails the claim. Other fields are reported on their own so a task
     or prompt difference stays separate from the body.
+
+    ``request_sha256`` is additive. When both sides stored the digest, a
+    mismatch is a packet-shell difference and is counted separately. A cache
+    that never stored ``request_sha256`` does not fail the visible-body claim.
     """
     missing = 0
     matched = 0
     mismatched = 0
     field_matched = {name: 0 for name in VIEW_FIELDS}
     field_compared = {name: 0 for name in VIEW_FIELDS}
+    request_compared = 0
+    request_matched = 0
+    request_mismatched = 0
+    request_absent = 0
+    packet_shell_mismatches = 0
     for left, right in pairs:
         left_body = _field_sha(left, "visible_body")
         right_body = _field_sha(right, "visible_body")
-        if left_body is None or right_body is None:
+        body_known = left_body is not None and right_body is not None
+        if not body_known:
             missing += 1
-            continue
-        if left_body == right_body:
+        elif left_body == right_body:
             matched += 1
         else:
             mismatched += 1
-        for name in VIEW_FIELDS:
-            left_sha = _field_sha(left, name)
-            right_sha = _field_sha(right, name)
-            if left_sha is None or right_sha is None:
-                continue
-            field_compared[name] += 1
-            if left_sha == right_sha:
-                field_matched[name] += 1
+        if body_known:
+            for name in VIEW_FIELDS:
+                left_sha = _field_sha(left, name)
+                right_sha = _field_sha(right, name)
+                if left_sha is None or right_sha is None:
+                    continue
+                field_compared[name] += 1
+                if left_sha == right_sha:
+                    field_matched[name] += 1
+        left_request = _request_sha(left)
+        right_request = _request_sha(right)
+        if left_request is None or right_request is None:
+            request_absent += 1
+            continue
+        request_compared += 1
+        if left_request == right_request:
+            request_matched += 1
+        else:
+            request_mismatched += 1
+            if body_known and left_body == right_body:
+                packet_shell_mismatches += 1
     compared = matched + mismatched
     rate = (matched / compared) if compared else None
+    request_rate = (request_matched / request_compared) if request_compared else None
     return {
         "compared": compared,
         "matched": matched,
@@ -87,6 +125,13 @@ def same_input_comparison(
             name: (field_matched[name] / field_compared[name]) if field_compared[name] else None
             for name in VIEW_FIELDS
         },
+        "request_compared": request_compared,
+        "request_matched": request_matched,
+        "request_mismatched": request_mismatched,
+        "request_absent": request_absent,
+        "request_match_rate": request_rate,
+        "packet_shell_mismatches": packet_shell_mismatches,
+        "request_sha256_pass": request_mismatched == 0,
     }
 
 
