@@ -440,6 +440,11 @@ def tier_diagnostics_for_records(records: list[dict], names: tuple[str, ...] | l
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw = sys.argv[1:] if argv is None else list(argv)
+    from autopaperreview.sequential_eval import protocol_requested, sequential_cli
+
+    if protocol_requested(raw):
+        return sequential_cli(raw)
     parser = argparse.ArgumentParser(description="rank metrics for a local calibration cache")
     parser.add_argument("--cache", required=True)
     parser.add_argument("--ids")
@@ -480,6 +485,12 @@ def main(argv: list[str] | None = None) -> int:
         "--baseline-digest",
         default="",
         help="manifest digest the baseline cache must name when --fixed-set is none",
+    )
+    parser.add_argument(
+        "--readout",
+        choices=("forecast-k1", "forecast-k2", "forecast-k3"),
+        default="forecast-k1",
+        help="research readout of a forecast prefix mean; the locked default stays forecast-k1",
     )
     args = parser.parse_args(argv)
     try:
@@ -633,8 +644,33 @@ def _run(args, output):
         print("not enough scored papers", file=sys.stderr)
         return 2
 
+    readout = getattr(args, "readout", "forecast-k1") or "forecast-k1"
+    if readout != "forecast-k1":
+        if formal or (fixed_meta is not None and args.mode == "locked" and not args.explore):
+            print("research readout is not the locked forecast-k1 confirmation", file=sys.stderr)
+            return 2
+        from autopaperreview.sequential_eval import SequentialEvalError, forecast_prefix_mean, readout_k
+
+        width = readout_k(readout)
+        for record in records:
+            try:
+                value = forecast_prefix_mean(record, width)
+            except SequentialEvalError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            if value is None:
+                print("research readout is missing a forecast prefix", file=sys.stderr)
+                return 2
+            record["rank_score"] = value
+            candidates = dict(record.get("candidates") or {})
+            candidates[readout] = value
+            record["candidates"] = candidates
+        confirmation_research = True
+    else:
+        confirmation_research = False
+
     def score_of(record: dict, name: str) -> float | None:
-        if strict and name == "shipped":
+        if strict and name == "shipped" and not confirmation_research:
             return locked_rank_score(record.get("rank_score"))
         if name == "shipped":
             value = record.get("rank_score")
@@ -681,7 +717,9 @@ def _run(args, output):
         "metrics": table,
         "rows": records,
     }
-    if args.explore:
+    if confirmation_research:
+        confirmation = "research"
+    elif args.explore:
         confirmation = "explore"
     elif args.mode != "locked":
         confirmation = "diagnostic"
@@ -690,6 +728,8 @@ def _run(args, output):
     else:
         confirmation = "pass"
     body["confirmation"] = confirmation
+    if confirmation_research:
+        body["readout"] = readout
     if provenance is not None and confirmation == "pass":
         body.update(provenance)
     if fixed_meta is not None:
@@ -719,6 +759,8 @@ def _run(args, output):
             f"effort={fixed_meta['effort']}"
         )
     print(f"n={len(records)} mode={args.mode} confirmation={confirmation}")
+    if confirmation_research:
+        print(f"readout={readout}")
     if grounded_count:
         print(f"grounded_weaknesses_records={grounded_count}/{len(records)}")
     for name in names:
